@@ -1,0 +1,409 @@
+{
+  "name": "local-ai-agent",
+  "displayName": "Local AI Agent",
+  "description": "Agentic coding assistant for LM Studio and OpenAI-compatible servers, with model discovery, context-window detection and automatic context compaction.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Marshall-Wagner/ai-code-buddy.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Marshall-Wagner/ai-code-buddy/issues"
+  },
+  "homepage": "https://github.com/Marshall-Wagner/ai-code-buddy#readme",
+  "version": "0.6.1",
+  "publisher": "local",
+  "private": true,
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "AI",
+    "Chat",
+    "Programming Languages"
+  ],
+  "keywords": [
+    "lm studio",
+    "openai",
+    "llm",
+    "agent",
+    "local ai"
+  ],
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "localAgent",
+          "title": "Local AI Agent",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "localAgent": [
+        {
+          "type": "webview",
+          "id": "localAgent.chatView",
+          "name": "Agent"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "localAgent.newTask",
+        "title": "New Task",
+        "category": "Local AI Agent",
+        "icon": "$(add)"
+      },
+      {
+        "command": "localAgent.showHistory",
+        "title": "Chat History",
+        "category": "Local AI Agent",
+        "icon": "$(history)"
+      },
+      {
+        "command": "localAgent.setup",
+        "title": "Setup Wizard (Providers and Plan/Act Models)",
+        "category": "Local AI Agent",
+        "icon": "$(rocket)"
+      },
+      {
+        "command": "localAgent.saveChat",
+        "title": "Save Chat…",
+        "category": "Local AI Agent",
+        "icon": "$(save)"
+      },
+      {
+        "command": "localAgent.compactNow",
+        "title": "Compact Context Now",
+        "category": "Local AI Agent",
+        "icon": "$(fold)"
+      },
+      {
+        "command": "localAgent.refreshModels",
+        "title": "Refresh Models",
+        "category": "Local AI Agent",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "localAgent.setApiKey",
+        "title": "Set API Key for Active Profile",
+        "category": "Local AI Agent",
+        "icon": "$(key)"
+      },
+      {
+        "command": "localAgent.openSettings",
+        "title": "Connection Settings",
+        "category": "Local AI Agent",
+        "icon": "$(gear)"
+      },
+      {
+        "command": "localAgent.trustFolder",
+        "title": "Trust This Folder…",
+        "category": "Local AI Agent",
+        "icon": "$(shield)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "localAgent.newTask",
+          "when": "view == localAgent.chatView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "localAgent.showHistory",
+          "when": "view == localAgent.chatView",
+          "group": "navigation@2"
+        },
+        {
+          "command": "localAgent.saveChat",
+          "when": "view == localAgent.chatView",
+          "group": "navigation@3"
+        },
+        {
+          "command": "localAgent.refreshModels",
+          "when": "view == localAgent.chatView",
+          "group": "navigation@4"
+        },
+        {
+          "command": "localAgent.openSettings",
+          "when": "view == localAgent.chatView",
+          "group": "navigation@5"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Local AI Agent",
+      "properties": {
+        "localAgent.icon": {
+          "type": "string",
+          "enum": [
+            "regular",
+            "small",
+            "medium",
+            "round",
+            "tall",
+            "pacman",
+            "custom"
+          ],
+          "enumDescriptions": [
+            "Regular eyes",
+            "Small eyes",
+            "Medium eyes",
+            "Round, wide-open eyes",
+            "Tall oval eyes",
+            "Pac-Man eyes",
+            "Your own image (choose it with Custom image… under ⚙ → Icon)"
+          ],
+          "default": "regular",
+          "markdownDescription": "The robot icon in the activity bar and on the start screen. The activity bar shows a new icon after the window reloads.",
+          "scope": "application"
+        },
+        "localAgent.mode": {
+          "type": "string",
+          "enum": [
+            "plan",
+            "act",
+            "chat"
+          ],
+          "enumDescriptions": [
+            "Plan: the model explores the code read-only and proposes a plan. It cannot edit files or run commands.",
+            "Act: the model can read, search and edit files and run commands (with your approval).",
+            "Chat: no tools are sent to the model. Use this for models or servers without tool-calling support."
+          ],
+          "default": "act",
+          "description": "Plan, Act or Chat mode. Plan and Act can use different models (set them in the setup wizard)."
+        },
+        "localAgent.smallContextMode": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "on",
+            "off"
+          ],
+          "enumDescriptions": [
+            "On when the model's context window is 48K tokens or less.",
+            "Always on.",
+            "Off."
+          ],
+          "default": "auto",
+          "markdownDescription": "Experimental. Techniques for small context windows (e.g. 32K): tighter tool output limits with the full output kept retrievable (`read_output`), outlines instead of whole large files, hiding older tool output during compaction (observation masking), and shorter tool descriptions."
+        },
+        "localAgent.sessionNotesFile": {
+          "type": "string",
+          "default": ".local-agent/session-notes.md",
+          "markdownDescription": "File (relative to the workspace) where the agent keeps its task notes (`update_task_notes`). The agent re-reads it automatically after every context compaction, and a new task starts with the notes of the previous session. You can edit the file yourself. Leave empty to keep notes in memory only.",
+          "scope": "application"
+        },
+        "localAgent.windowsPathGuard": {
+          "type": "string",
+          "enum": [
+            "restore",
+            "warn",
+            "off"
+          ],
+          "enumDescriptions": [
+            "Detect damage to the persistent Windows PATH after each command and restore it from the snapshot taken before the command.",
+            "Detect and report PATH changes, but do not restore.",
+            "Do not check the PATH."
+          ],
+          "default": "restore",
+          "description": "Windows only: commands that permanently change PATH always need approval, and the user/system PATH is checked after every command the agent runs.",
+          "scope": "application"
+        },
+        "localAgent.checkProblemsAfterEdits": {
+          "type": "boolean",
+          "default": true,
+          "description": "After each file edit, report new errors that VS Code finds in the edited file to the model (and count them as mistakes for the fallback model)."
+        },
+        "localAgent.compaction.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically summarize older messages when the conversation approaches the model's context window."
+        },
+        "localAgent.compaction.threshold": {
+          "type": "number",
+          "default": 0.8,
+          "minimum": 0.3,
+          "maximum": 0.95,
+          "description": "Fraction of the context window at which automatic compaction starts (0.8 = 80%)."
+        },
+        "localAgent.defaultContextWindow": {
+          "type": "number",
+          "default": 8192,
+          "minimum": 1024,
+          "description": "Context window (in tokens) assumed when the server does not report one. You can also set an exact value per connection profile."
+        },
+        "localAgent.maxOutputTokens": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "description": "max_tokens sent with each request. 0 lets the server decide. Room for the reply is always reserved when the context budget is calculated."
+        },
+        "localAgent.temperature": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "default": null,
+          "minimum": 0,
+          "maximum": 2,
+          "description": "Sampling temperature. Leave as null to use the server or model default."
+        },
+        "localAgent.autoApprove.readOnly": {
+          "type": "boolean",
+          "default": true,
+          "description": "Run read-only tools (read_file, list_files, search_files) inside the workspace without asking.",
+          "scope": "application"
+        },
+        "localAgent.autoApprove.fileEdits": {
+          "type": "boolean",
+          "default": false,
+          "description": "Apply file edits inside the workspace without asking.",
+          "scope": "application"
+        },
+        "localAgent.autoApprove.commands": {
+          "type": "boolean",
+          "default": false,
+          "description": "Run shell commands without asking. Use with care.",
+          "scope": "application"
+        },
+        "localAgent.autoApprove.webFetch": {
+          "type": "boolean",
+          "default": false,
+          "description": "Fetch web pages (the fetch_url tool) without asking. Addresses on this computer or the local network always ask.",
+          "scope": "application"
+        },
+        "localAgent.autoApprove.gitPush": {
+          "type": "string",
+          "enum": [
+            "ask",
+            "auto",
+            "block"
+          ],
+          "enumDescriptions": [
+            "Ask every time, even when commands are auto-approved.",
+            "Run git push and GitHub changes without asking (even when commands are not auto-approved).",
+            "Never run them: the agent is told to leave publishing to you."
+          ],
+          "default": "ask",
+          "markdownDescription": "Approval for commands that publish changes: `git push` and GitHub CLI commands that create, edit or delete pull requests, releases, repositories, issues and similar (`gh pr create`, `gh release create`, `gh api -X POST`, ...). Pushes made by scripts the agent runs cannot be detected.",
+          "scope": "application"
+        },
+        "localAgent.chatHistory.maxEntries": {
+          "type": "number",
+          "default": 300,
+          "minimum": 0,
+          "markdownDescription": "Chats kept in the chat history (oldest are removed first). 0 turns the history off. Chats are stored in the extension's global storage on this computer.",
+          "scope": "application"
+        },
+        "localAgent.showDiffBeforeEdits": {
+          "type": "boolean",
+          "default": true,
+          "description": "Open a diff of each proposed file change while waiting for your approval.",
+          "scope": "application"
+        },
+        "localAgent.maxToolSteps": {
+          "type": "number",
+          "default": 25,
+          "minimum": 1,
+          "description": "Maximum number of tool-calling rounds per message before the agent pauses and waits for you."
+        },
+        "localAgent.commandTimeoutSeconds": {
+          "type": "number",
+          "default": 120,
+          "minimum": 5,
+          "description": "Shell commands run by the agent are stopped after this many seconds."
+        },
+        "localAgent.commandShell": {
+          "type": "string",
+          "default": "",
+          "description": "Shell used for run_command. Leave empty for the default (PowerShell on Windows, $SHELL or /bin/bash elsewhere). Examples: cmd.exe, pwsh, C:\\Program Files\\Git\\bin\\bash.exe",
+          "scope": "application"
+        },
+        "localAgent.autoSaveChat": {
+          "type": "boolean",
+          "default": false,
+          "description": "Automatically save each chat session to the chat folder after every reply. Each session gets its own file; New Task starts a new one."
+        },
+        "localAgent.chatSaveFolder": {
+          "type": "string",
+          "default": "",
+          "description": "Folder for saved chat sessions. Relative paths are resolved against the workspace folder and ~ is your home folder. Empty: a 'chat-sessions' folder in the workspace. Updated when you save a chat."
+        },
+        "localAgent.chatSaveFormat": {
+          "type": "string",
+          "enum": [
+            "markdown",
+            "json"
+          ],
+          "enumDescriptions": [
+            "Readable transcript (.md).",
+            "Complete data including the exact conversation sent to the model (.json)."
+          ],
+          "default": "markdown",
+          "description": "File format for saved chat sessions."
+        },
+        "localAgent.chatFileNameTemplate": {
+          "type": "string",
+          "default": "chat-{date}-{time}-{title}",
+          "markdownDescription": "Pattern for the names of saved chat files (without extension). Placeholders: `{date}` (2026-12-18), `{time}` (1432), `{title}` (first words of the task), `{workspace}` (folder name). Include `{date}`, `{time}` or `{title}` so chats do not overwrite each other."
+        },
+        "localAgent.customInstructions": {
+          "type": "string",
+          "default": "",
+          "editPresentation": "multilineText",
+          "markdownDescription": "System prompt: your own instructions for the model, sent with every request (e.g. coding style, language, project conventions). How they are used is set by **Custom Instructions Mode**. Also editable under ⚙ → System prompt."
+        },
+        "localAgent.customInstructionsMode": {
+          "type": "string",
+          "enum": [
+            "add",
+            "replace"
+          ],
+          "enumDescriptions": [
+            "Add the system prompt to the agent's built-in instructions (recommended).",
+            "Use the system prompt instead of the built-in role and guidelines. Environment details, project rules and context-management notes are still included."
+          ],
+          "default": "add",
+          "markdownDescription": "How the system prompt (**Custom Instructions**) is used."
+        },
+        "localAgent.projectRules": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Load project rules (`AGENTS.md`, `.clinerules`, `.local-agent/rules/`) and project skills (`.local-agent/skills/`, `.claude/skills/`) from trusted workspace folders. Rules and skills in `~/.local-agent/` are always loaded."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "test": "npm run compile && node --test \"out/test/**/*.test.js\"",
+    "package": "npm run compile && vsce package --no-dependencies --out releases/"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.0",
+    "@types/vscode": "~1.90.0",
+    "@vscode/vsce": "^4.1.1",
+    "typescript": "~5.9.3"
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "In untrusted folders the agent does not load project rules, skills or session notes from the folder, and every file edit and command needs your approval.",
+      "restrictedConfigurations": [
+        "localAgent.customInstructions",
+        "localAgent.chatSaveFolder",
+        "localAgent.autoSaveChat",
+        "localAgent.projectRules",
+        "localAgent.customInstructionsMode"
+      ]
+    }
+  }
+}

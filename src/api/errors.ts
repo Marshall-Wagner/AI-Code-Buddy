@@ -1,0 +1,159 @@
+import { ProviderKind } from '../types';
+import { networkErrorCode } from './http';
+
+export class ApiError extends Error {
+  constructor(message: string, readonly status?: number, readonly body?: string) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
+export function errorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message || err.name;
+  return String(err);
+}
+
+/** Extracts a readable message from an error response body (OpenAI, LM Studio, llama.cpp, vLLM, ...). */
+export function describeErrorBody(status: number | undefined, body: string): string {
+  let msg = body.trim();
+  try {
+    const json = JSON.parse(body);
+    msg = messageFromErrorJson(json) ?? msg;
+  } catch {
+    // not JSON
+  }
+  if (msg.length > 1500) msg = `${msg.slice(0, 1500)}…`;
+  const prefix = status ? `HTTP ${status}` : 'Server error';
+  return msg ? `${prefix}: ${msg}` : prefix;
+}
+
+export function messageFromErrorJson(json: unknown): string | undefined {
+  if (!json || typeof json !== 'object') return typeof json === 'string' ? json : undefined;
+  const j = json as Record<string, unknown>;
+  const e = j.error ?? j;
+  if (typeof e === 'string') return e;
+  if (e && typeof e === 'object') {
+    const m = (e as Record<string, unknown>).message;
+    if (typeof m === 'string') return m;
+  }
+  if (typeof j.message === 'string') return j.message;
+  if (typeof j.detail === 'string') return j.detail;
+  return undefined;
+}
+
+function fullErrorText(err: unknown): string {
+  if (err instanceof ApiError) return `${err.message}\n${err.body ?? ''}`;
+  return errorMessage(err);
+}
+
+const OVERFLOW_PATTERNS: RegExp[] = [
+  /context[_ ]length[_ ]exceeded/i,
+  /maximum context length/i,
+  /exceeds? (?:the )?(?:available |maximum |model'?s? )?context/i,
+  /exceed_context_size/i,
+  /context (?:length|window|size)[\s\S]{0,80}(?:exceed|overflow|not enough|too small|insufficient)/i,
+  /context length of only/i,
+  /greater than the context length/i,
+  /tokens to keep from the initial prompt/i,
+  /when context the overflows/i,
+  /too many tokens/i,
+  /prompt is too long/i,
+  /input (?:is )?too long/i,
+  /(?:prompt|input|request)[\s\S]{0,20}exceeds?[\s\S]{0,30}(?:max(?:imum)?[\s\S]{0,10}(?:length|tokens|context)|context window|token limit)/i,
+  /reduce the length of the (?:messages|prompt|input)/i,
+];
+
+/** True when the server rejected the request because the prompt did not fit in the context window. */
+export function isContextOverflowError(err: unknown): boolean {
+  const text = fullErrorText(err);
+  return OVERFLOW_PATTERNS.some((p) => p.test(text));
+}
+
+const LIMIT_PATTERNS: RegExp[] = [
+  /maximum context length is (\d[\d,]*)/i,
+  /context length of only (\d[\d,]*)/i,
+  /"n_ctx"\s*:\s*(\d+)/i,
+  /n_ctx(?:_slot)?\s*[=:]\s*(\d+)/i,
+  /context (?:length|window|size) (?:is|of) (\d[\d,]*)/i,
+  /context (?:length|window|size) \((\d[\d,]*)\)/i,
+  /limit (?:is|of) (\d[\d,]*) tokens/i,
+];
+
+/** Pulls the real context limit out of an overflow error message, if the server mentioned it. */
+export function extractContextLimit(err: unknown): number | undefined {
+  const text = fullErrorText(err);
+  for (const p of LIMIT_PATTERNS) {
+    const m = p.exec(text);
+    if (m) {
+      const n = parseInt(m[1].replace(/,/g, ''), 10);
+      if (n >= 256 && n <= 20_000_000) return n;
+    }
+  }
+  return undefined;
+}
+
+/** True when the server or model refused the `tools` parameter. */
+export function isToolsUnsupportedError(err: unknown): boolean {
+  const text = fullErrorText(err);
+  return (
+    /(tools?|function[_ ]call(?:ing|s)?)[\s\S]{0,60}(not supported|unsupported|does not support|is not enabled)/i.test(text) ||
+    /(does not support|unrecognized[\s\S]{0,30}argument[\s\S]{0,20})[\s\S]{0,20}tools?/i.test(text) ||
+    /tool choice requires/i.test(text)
+  );
+}
+
+/** True for localhost / 127.x / ::1 URLs (the server runs on this computer). */
+export function isLocalUrl(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.replace(/^\[|\]$/g, '');
+    return host === 'localhost' || host === '::1' || /^127\./.test(host);
+  } catch {
+    return false;
+  }
+}
+
+/** True for private-network addresses (another computer on the LAN). */
+export function isLanUrl(url: string): boolean {
+  try {
+    const host = new URL(url).hostname;
+    return /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/.test(host) || /\.(local|lan|home|internal)$/i.test(host) || !host.includes('.');
+  } catch {
+    return false;
+  }
+}
+
+/** Turns low-level errors into actionable messages for the UI. */
+export function friendlyError(err: unknown, where?: { kind: ProviderKind; baseUrl: string }): string {
+  const code = networkErrorCode(err);
+  const url = where?.baseUrl || 'the server';
+  const local = where ? isLocalUrl(url) : true;
+  const lan = where ? !local && isLanUrl(url) : false;
+  const lmStudio = where?.kind === 'lmstudio';
+  if (code === 'ECONNREFUSED') {
+    if (lmStudio && local) {
+      return `Cannot connect to ${url} (connection refused). Start the server in LM Studio (Developer tab → Start Server) and check the port. If LM Studio runs on another computer, use that computer's IP address instead of localhost.`;
+    }
+    if (lmStudio) {
+      return `Cannot connect to ${url} (connection refused). On the computer running LM Studio: start the server (Developer tab → Start Server), turn on "Serve on Local Network", and check the port.`;
+    }
+    return `Cannot connect to ${url} (connection refused). Check that the server is running and the base URL is correct.`;
+  }
+  if (code && /^(ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT)$/.test(code) && (lan || lmStudio) && !local) {
+    return `Cannot reach ${url} (${code}). Check that the other computer is on and not asleep, that its IP address has not changed, that LM Studio's "Serve on Local Network" is on, and that its firewall allows incoming connections on this port.`;
+  }
+  if (code && /^(ENOTFOUND|EAI_AGAIN|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|UND_ERR_\w+)$/.test(code)) {
+    return `Cannot reach ${url} (${code}). Check the base URL and your network connection.`;
+  }
+  if (err instanceof ApiError) {
+    if (err.status === 401 || err.status === 403) {
+      return `${err.message}\nThe server rejected the API key. Check the key in the connection settings.`;
+    }
+    if (err.status === 404) {
+      return `${err.message}\nCheck the base URL (OpenAI-compatible servers usually expect it to end in /v1) and the selected model.`;
+    }
+  }
+  if (err instanceof TypeError && /fetch failed/i.test(err.message)) {
+    return `Could not reach ${url}: ${errorMessage((err as { cause?: unknown }).cause ?? err)}`;
+  }
+  return errorMessage(err);
+}

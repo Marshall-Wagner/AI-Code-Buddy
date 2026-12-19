@@ -1,0 +1,2260 @@
+// @ts-check
+/* Chat view for Local AI Agent. Talks to the extension host via postMessage. */
+(function () {
+  // @ts-ignore - provided by VS Code
+  const vscode = acquireVsCodeApi();
+  /** @param {string} id */
+  const $ = (id) => /** @type {any} */ (document.getElementById(id));
+
+  const ui = {
+    profileSelect: $('profileSelect'),
+    settingsBtn: $('settingsBtn'),
+    modelSelect: $('modelSelect'),
+    refreshBtn: $('refreshBtn'),
+    modelStatus: $('modelStatus'),
+    meterFill: $('meterFill'),
+    meterMark: $('meterMark'),
+    meter: $('meter'),
+    ctxLabel: $('ctxLabel'),
+    ctxSource: $('ctxSource'),
+    compactBtn: $('compactBtn'),
+    contextBox: $('contextBox'),
+    settingsPanel: $('settingsPanel'),
+    closeSettings: $('closeSettings'),
+    pfPreset: $('pfPreset'),
+    pfPresetNote: $('pfPresetNote'),
+    pfKeyLink: $('pfKeyLink'),
+    pfReasoning: $('pfReasoning'),
+    pfName: $('pfName'),
+    pfKind: $('pfKind'),
+    pfUrl: $('pfUrl'),
+    pfUrlHint: $('pfUrlHint'),
+    pfKey: $('pfKey'),
+    pfKeyStatus: $('pfKeyStatus'),
+    pfKeyClear: $('pfKeyClear'),
+    pfCtx: $('pfCtx'),
+    pfSave: $('pfSave'),
+    pfTest: $('pfTest'),
+    pfNew: $('pfNew'),
+    pfDelete: $('pfDelete'),
+    pfStatus: $('pfStatus'),
+    stCompact: $('stCompact'),
+    stThreshold: $('stThreshold'),
+    stThresholdVal: $('stThresholdVal'),
+    stDefaultCtx: $('stDefaultCtx'),
+    stMaxOut: $('stMaxOut'),
+    openVsSettings: $('openVsSettings'),
+    messages: $('messages'),
+    emptyState: $('emptyState'),
+    input: $('input'),
+    modeSelect: $('modeSelect'),
+    newTaskBtn: $('newTaskBtn'),
+    sendBtn: $('sendBtn'),
+    stopBtn: $('stopBtn'),
+    aaRead: $('aaRead'),
+    aaWrite: $('aaWrite'),
+    aaCmd: $('aaCmd'),
+    saveBtn: $('saveBtn'),
+    savePanel: $('savePanel'),
+    closeSave: $('closeSave'),
+    svFolder: $('svFolder'),
+    svBrowse: $('svBrowse'),
+    svName: $('svName'),
+    svFormat: $('svFormat'),
+    svSave: $('svSave'),
+    svStatus: $('svStatus'),
+    svStatusText: $('svStatusText'),
+    svOpen: $('svOpen'),
+    svAuto: $('svAuto'),
+    svAutoInfo: $('svAutoInfo'),
+    slashMenu: $('slashMenu'),
+    attachments: $('attachments'),
+    attachWarn: $('attachWarn'),
+    attachBtn: $('attachBtn'),
+    composer: $('composer'),
+    app: $('app'),
+    slotInfo: $('slotInfo'),
+    openModels: $('openModels'),
+    openWizard: $('openWizard'),
+    onboarding: $('onboarding'),
+    obStart: $('obStart'),
+    obSkip: $('obSkip'),
+    obPreset: $('obPreset'),
+    obPresetNote: $('obPresetNote'),
+    obKeyLink: $('obKeyLink'),
+    obUrl: $('obUrl'),
+    obKey: $('obKey'),
+    obTest: $('obTest'),
+    obStatus: $('obStatus'),
+    obBack1: $('obBack1'),
+    obSaveProvider: $('obSaveProvider'),
+    obUseExisting: $('obUseExisting'),
+    obSeparatePlan: $('obSeparatePlan'),
+    obFallback: $('obFallback'),
+    obFallbackAfter: $('obFallbackAfter'),
+    obAddProvider: $('obAddProvider'),
+    obModelsStatus: $('obModelsStatus'),
+    obBack2: $('obBack2'),
+    obFinish: $('obFinish'),
+    obClose: $('obClose'),
+    trustGate: $('trustGate'),
+    trustPath: $('trustPath'),
+    trustBtn: $('trustBtn'),
+    restrictedBtn: $('restrictedBtn'),
+    restrictedBanner: $('restrictedBanner'),
+    bannerTrust: $('bannerTrust'),
+    projectInfo: $('projectInfo'),
+    showRules: $('showRules'),
+    // Auto-approve
+    aaToggle: $('aaToggle'),
+    aaPanel: $('aaPanel'),
+    aaSummary: $('aaSummary'),
+    aaWeb: $('aaWeb'),
+    aaPush: $('aaPush'),
+    // History
+    historyPanel: $('historyPanel'),
+    closeHistory: $('closeHistory'),
+    historySearch: $('historySearch'),
+    historyHere: $('historyHere'),
+    historyList: $('historyList'),
+    historyEmpty: $('historyEmpty'),
+    historyClear: $('historyClear'),
+    recentBox: $('recentBox'),
+    recentList: $('recentList'),
+    viewAllHistory: $('viewAllHistory'),
+    // Saved connections
+    pfDuplicate: $('pfDuplicate'),
+    obSaved: $('obSaved'),
+    obKeyHint: $('obKeyHint'),
+    // Wizard: saving chats
+    obChatFolder: $('obChatFolder'),
+    obChatBrowse: $('obChatBrowse'),
+    obChatName: $('obChatName'),
+    obChatPreview: $('obChatPreview'),
+    obChatFormat: $('obChatFormat'),
+    obChatAuto: $('obChatAuto'),
+    obChatStatus: $('obChatStatus'),
+    obBack3: $('obBack3'),
+    obChatSave: $('obChatSave'),
+    obChatSkip: $('obChatSkip'),
+    // System prompt
+    stPrompt: $('stPrompt'),
+    stPromptMode: $('stPromptMode'),
+    stPromptSave: $('stPromptSave'),
+    stPromptStatus: $('stPromptStatus'),
+    stPromptHint: $('stPromptHint'),
+    obPrompt: $('obPrompt'),
+    obPromptMode: $('obPromptMode'),
+    // History encryption
+    lockGate: $('lockGate'),
+    lockUnlock: $('lockUnlock'),
+    lockForgot: $('lockForgot'),
+    encStatus: $('encStatus'),
+    encSetup: $('encSetup'),
+    encUnlock: $('encUnlock'),
+    encLock: $('encLock'),
+    encChange: $('encChange'),
+    encOff: $('encOff'),
+    encRemember: $('encRemember'),
+    encRememberRow: $('encRememberRow'),
+    obEncrypt: $('obEncrypt'),
+    obEncryptRow: $('obEncryptRow'),
+    // Queue
+    queueBox: $('queueBox'),
+    queueTitle: $('queueTitle'),
+    queueResume: $('queueResume'),
+    queueList: $('queueList'),
+    // Icon
+    iconGrid: $('iconGrid'),
+    iconCustom: $('iconCustom'),
+    iconHint: $('iconHint'),
+    welcomeIcon: $('welcomeIcon'),
+  };
+
+  // Chat history
+  /** @type {any[]} */
+  let historyEntries = [];
+  let historyEnabled = true;
+  let historyLocked = false;
+  /** Entry whose Delete button was clicked once (a second click deletes). */
+  let historyConfirmId = '';
+  /** @type {any} */
+  let historyConfirmTimer = 0;
+
+  /** The settings form is a copy of this profile: its API key is copied on save. */
+  let copyKeyFrom = '';
+  /** Workspace name, for the file name preview in the wizard. */
+  let chatWorkspaceName = '';
+  /** The system prompt box in the settings has unsaved changes. */
+  let promptDirty = false;
+
+  // Setup wizard state
+  /** @type {Map<string, {models: any[], error?: string, loading?: boolean}>} */
+  const obModels = new Map();
+  let obStep = 'welcome';
+  let obShownOnce = false;
+  let obWaitingForSave = false;
+  /** Profile created/edited in this wizard run (so saving twice does not create duplicates). */
+  let obProfileId = '';
+  /** Unsaved model choices, kept while the user adds another provider. @type {any} */
+  let obDraft = null;
+
+  // Attached images: { name, dataUrl (downscaled, for the model), thumb (for the UI) }
+  /** @type {{name: string, dataUrl: string, thumb: string}[]} */
+  let attachments = [];
+  const MAX_IMAGES = 6;
+  const MAX_IMAGE_SIDE = 1568;
+
+  // Slash command menu
+  /** @type {any[]} */
+  let slashMatches = [];
+  let slashIndex = 0;
+
+  // Save panel state
+  let saveSuggestedBase = '';
+  let saveFolderEdited = false;
+  let lastSavedPath = '';
+
+  /** @type {any} */
+  let state = null;
+  /** @type {Map<string, {item: any, node: HTMLElement}>} */
+  const items = new Map();
+  const renderQueue = new Set();
+  let renderScheduled = false;
+
+  // Settings form state
+  let formProfileId = /** @type {string | null} */ (null);
+  let editingNew = false;
+  let formDirty = false;
+
+  const SOURCE_LABELS = {
+    override: 'Context window: set manually',
+    loaded: 'Context window: detected from LM Studio (loaded model)',
+    learned: 'Context window: learned from a server error',
+    server: 'Context window: reported by the server',
+    'model-max': "Context window: the model's maximum",
+    preset: 'Context window: assumed for this provider',
+    default: 'Context window: estimated (not reported by the server)',
+  };
+  const STATUS_LABELS = {
+    running: 'running',
+    approval: 'needs approval',
+    done: 'done',
+    error: 'error',
+    rejected: 'rejected',
+  };
+
+  // ------------------------------------------------------------------------------------------
+  // Helpers
+
+  /** @param {unknown} s */
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, (c) => /** @type {any} */ ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  }
+
+  /** @param {number} n */
+  function fmt(n) {
+    if (n >= 1e6) return (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + 'M';
+    if (n >= 1000) return (n / 1000).toFixed(n >= 1e5 ? 0 : 1) + 'k';
+    return String(Math.round(n));
+  }
+
+  function isNearBottom() {
+    const m = ui.messages;
+    return m.scrollHeight - m.scrollTop - m.clientHeight < 80;
+  }
+
+  function scrollToBottom() {
+    ui.messages.scrollTop = ui.messages.scrollHeight;
+  }
+
+  /** @param {any} msg */
+  function post(msg) {
+    vscode.postMessage(msg);
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Markdown (small, safe subset: everything is escaped first)
+
+  /** @param {string} text */
+  function inline(text) {
+    /** @type {string[]} */
+    const codes = [];
+    let s = text.replace(/`([^`\n]+)`/g, (_m, c) => {
+      codes.push(c);
+      return '\u0000' + (codes.length - 1) + '\u0000';
+    });
+    s = escapeHtml(s);
+    s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+    s = s.replace(/(^|[^*\w])\*([^*\n]+)\*(?!\w)/g, '$1<em>$2</em>');
+    s = s.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
+    s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2">$1</a>');
+    s = s.replace(/\n/g, '<br>');
+    s = s.replace(/\u0000(\d+)\u0000/g, (_m, n) => '<code>' + escapeHtml(codes[Number(n)]) + '</code>');
+    return s;
+  }
+
+  /** @param {string} code @param {string} lang */
+  function codeBlock(code, lang) {
+    return (
+      '<div class="codeblock"><div class="codebar"><span>' +
+      escapeHtml(lang || 'code') +
+      '</span><button class="copy-btn" title="Copy">Copy</button></div><pre><code>' +
+      escapeHtml(code) +
+      '</code></pre></div>'
+    );
+  }
+
+  /** @param {string} line */
+  function splitRow(line) {
+    return line
+      .trim()
+      .replace(/^\|/, '')
+      .replace(/\|$/, '')
+      .split('|')
+      .map((c) => c.trim());
+  }
+
+  /** @param {string} src */
+  function renderMarkdown(src) {
+    if (!src) return '';
+    const lines = src.replace(/\r\n/g, '\n').split('\n');
+    /** @type {string[]} */
+    const out = [];
+    /** @type {string[]} */
+    let para = [];
+    /** @type {{type: string, items: string[]} | null} */
+    let list = null;
+    const flushPara = () => {
+      if (para.length) out.push('<p>' + inline(para.join('\n')) + '</p>');
+      para = [];
+    };
+    const flushList = () => {
+      if (list) out.push('<' + list.type + '>' + list.items.map((t) => '<li>' + inline(t) + '</li>').join('') + '</' + list.type + '>');
+      list = null;
+    };
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      const fence = /^\s*(```+|~~~+)\s*([\w+#.-]*)\s*$/.exec(line);
+      if (fence) {
+        flushPara();
+        flushList();
+        const marker = fence[1];
+        const code = [];
+        i++;
+        while (i < lines.length && !lines[i].trim().startsWith(marker)) code.push(lines[i++]);
+        i++;
+        out.push(codeBlock(code.join('\n'), fence[2]));
+        continue;
+      }
+      const heading = /^(#{1,6})\s+(.*)$/.exec(line);
+      if (heading) {
+        flushPara();
+        flushList();
+        const level = Math.min(heading[1].length + 2, 6);
+        out.push('<h' + level + '>' + inline(heading[2]) + '</h' + level + '>');
+        i++;
+        continue;
+      }
+      if (/^\s*\|.*\|\s*$/.test(line) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(lines[i + 1])) {
+        flushPara();
+        flushList();
+        const head = splitRow(line);
+        const rows = [];
+        i += 2;
+        while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) rows.push(splitRow(lines[i++]));
+        out.push(
+          '<table><thead><tr>' +
+            head.map((c) => '<th>' + inline(c) + '</th>').join('') +
+            '</tr></thead><tbody>' +
+            rows.map((r) => '<tr>' + r.map((c) => '<td>' + inline(c) + '</td>').join('') + '</tr>').join('') +
+            '</tbody></table>',
+        );
+        continue;
+      }
+      const ul = /^\s*[-*+]\s+(.*)$/.exec(line);
+      const ol = /^\s*\d+[.)]\s+(.*)$/.exec(line);
+      if (ul || ol) {
+        flushPara();
+        const type = ul ? 'ul' : 'ol';
+        if (list && list.type !== type) flushList();
+        if (!list) list = { type, items: [] };
+        list.items.push(/** @type {RegExpExecArray} */ (ul || ol)[1]);
+        i++;
+        continue;
+      }
+      if (/^\s*>\s?/.test(line)) {
+        flushPara();
+        flushList();
+        const quote = [];
+        while (i < lines.length && /^\s*>\s?/.test(lines[i])) quote.push(lines[i++].replace(/^\s*>\s?/, ''));
+        out.push('<blockquote>' + inline(quote.join('\n')) + '</blockquote>');
+        continue;
+      }
+      if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
+        flushPara();
+        flushList();
+        out.push('<hr>');
+        i++;
+        continue;
+      }
+      if (!line.trim()) {
+        flushPara();
+        flushList();
+        i++;
+        continue;
+      }
+      if (list && /^\s{2,}\S/.test(line)) {
+        list.items[list.items.length - 1] += '\n' + line.trim();
+        i++;
+        continue;
+      }
+      flushList();
+      para.push(line);
+      i++;
+    }
+    flushPara();
+    flushList();
+    return out.join('');
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Conversation items
+
+  /** @param {any} item @param {boolean} [autoScroll] */
+  function addItem(item, autoScroll = true) {
+    ui.emptyState.hidden = true;
+    const nearBottom = isNearBottom();
+    const node = document.createElement('div');
+    node.className = 'item item-' + item.type;
+    ui.messages.appendChild(node);
+    items.set(item.id, { item, node });
+    renderItem(item.id);
+    if (autoScroll && nearBottom) scrollToBottom();
+  }
+
+  /** @param {string} id @param {any} patch */
+  function updateItem(id, patch) {
+    const entry = items.get(id);
+    if (!entry) return;
+    Object.assign(entry.item, patch);
+    scheduleRender(id);
+  }
+
+  /** @param {string} id @param {string} field @param {string} delta */
+  function appendItem(id, field, delta) {
+    const entry = items.get(id);
+    if (!entry) return;
+    entry.item[field] = (entry.item[field] || '') + delta;
+    scheduleRender(id);
+  }
+
+  /** @param {string} id */
+  function removeItem(id) {
+    const entry = items.get(id);
+    if (!entry) return;
+    entry.node.remove();
+    items.delete(id);
+    renderQueue.delete(id);
+    if (!items.size) ui.emptyState.hidden = false;
+  }
+
+  /** @param {any[]} list */
+  function resetItems(list) {
+    for (const { node } of items.values()) node.remove();
+    items.clear();
+    renderQueue.clear();
+    for (const item of list) addItem(item, false);
+    ui.emptyState.hidden = list.length > 0;
+    scrollToBottom();
+  }
+
+  /** @param {string} id */
+  function scheduleRender(id) {
+    renderQueue.add(id);
+    if (renderScheduled) return;
+    renderScheduled = true;
+    requestAnimationFrame(() => {
+      renderScheduled = false;
+      const nearBottom = isNearBottom();
+      const ids = [...renderQueue];
+      renderQueue.clear();
+      ids.forEach(renderItem);
+      if (nearBottom) scrollToBottom();
+    });
+  }
+
+  /** @param {string} id */
+  function renderItem(id) {
+    const entry = items.get(id);
+    if (!entry) return;
+    const { item, node } = entry;
+    switch (item.type) {
+      case 'user': {
+        node.innerHTML = '<div class="bubble"></div>';
+        const bubble = /** @type {HTMLElement} */ (node.firstChild);
+        bubble.textContent = item.text;
+        if (item.images && item.images.length) {
+          const row = document.createElement('div');
+          row.className = 'user-images';
+          for (const img of item.images) {
+            const el = document.createElement('img');
+            el.src = img.thumb;
+            el.alt = img.name;
+            el.title = img.name;
+            row.appendChild(el);
+          }
+          bubble.appendChild(row);
+        }
+        break;
+      }
+      case 'assistant':
+        renderAssistant(item, node);
+        break;
+      case 'tool':
+        renderTool(item, node);
+        break;
+      case 'notice': {
+        node.className = 'item item-notice level-' + item.level;
+        node.innerHTML =
+          '<div class="notice-text">' +
+          escapeHtml(item.text).replace(/\n/g, '<br>') +
+          '</div>' +
+          (item.details ? '<details><summary>Details</summary><div class="md">' + renderMarkdown(item.details) + '</div></details>' : '');
+        if (item.action) {
+          const button = document.createElement('button');
+          button.className = 'notice-action';
+          button.textContent = item.action.label;
+          button.addEventListener('click', () => {
+            button.disabled = true;
+            post({ type: 'noticeAction', id: item.id, action: item.action.id });
+          });
+          node.appendChild(button);
+        }
+        break;
+      }
+    }
+  }
+
+  /** @param {any} item @param {HTMLElement} node */
+  function renderAssistant(item, node) {
+    if (!node.firstChild) {
+      node.innerHTML =
+        '<details class="reasoning" hidden><summary>Thinking</summary><div class="reasoning-body"></div></details><div class="md"></div>';
+    }
+    const details = /** @type {HTMLDetailsElement} */ (node.querySelector('.reasoning'));
+    const body = /** @type {HTMLElement} */ (node.querySelector('.reasoning-body'));
+    const md = /** @type {HTMLElement} */ (node.querySelector('.md'));
+    details.hidden = !item.reasoning;
+    if (item.reasoning) {
+      body.textContent = item.reasoning;
+      /** @type {HTMLElement} */ (details.querySelector('summary')).textContent = item.streaming && !item.text ? 'Thinking…' : 'Thoughts';
+    }
+    md.innerHTML = renderMarkdown(item.text) + (item.streaming ? '<span class="cursor"></span>' : '');
+    node.classList.toggle('streaming', !!item.streaming);
+  }
+
+  /** The command of a run_command card, as plain text ('' for other tools). @param {any} item */
+  function commandOf(item) {
+    if (!item || item.name !== 'run_command') return '';
+    try {
+      const args = JSON.parse(item.args || '{}');
+      return typeof args.command === 'string' ? args.command : '';
+    } catch {
+      return item.summary || '';
+    }
+  }
+
+  /** The item shown by a message node. @param {HTMLElement} node */
+  function entryItem(node) {
+    for (const { item, node: n } of items.values()) if (n === node) return item;
+    return undefined;
+  }
+
+  /** @param {any} item @param {HTMLElement} node */
+  function renderTool(item, node) {
+    if (!node.firstChild) {
+      node.innerHTML =
+        '<div class="tool-head"><span class="tool-name"></span><span class="tool-summary"></span>' +
+        '<button class="link-btn tool-copy" title="Copy the command" hidden>Copy</button><span class="badge"></span></div>' +
+        '<div class="approval" hidden><div class="approval-note"></div>' +
+        '<textarea class="feedback" rows="2" placeholder="Optional feedback for the agent"></textarea>' +
+        '<div class="buttons"><button class="approve">Approve</button><button class="secondary reject">Reject</button></div></div>' +
+        '<details class="tool-details"><summary>Details</summary>' +
+        '<div class="label cmd-label" hidden>Command</div><pre class="cmdline" hidden></pre>' +
+        '<div class="label">Arguments</div><pre class="args"></pre>' +
+        '<div class="label out-label">Output</div><pre class="output"></pre></details>';
+      /** @type {HTMLElement} */ (node.querySelector('.tool-copy')).addEventListener('click', (ev) => {
+        const button = /** @type {HTMLElement} */ (ev.currentTarget);
+        const command = commandOf(entryItem(node));
+        if (!command) return;
+        post({ type: 'copy', text: command });
+        button.textContent = 'Copied';
+        setTimeout(() => (button.textContent = 'Copy'), 1200);
+      });
+      /** @param {boolean} approved */
+      const respond = (approved) => {
+        const feedback = /** @type {HTMLTextAreaElement} */ (node.querySelector('.feedback')).value;
+        post({ type: 'approval', id: item.id, approved, feedback });
+        /** @type {HTMLElement} */ (node.querySelector('.approval')).hidden = true;
+      };
+      /** @type {HTMLElement} */ (node.querySelector('.approve')).addEventListener('click', () => respond(true));
+      /** @type {HTMLElement} */ (node.querySelector('.reject')).addEventListener('click', () => respond(false));
+    }
+    node.className = 'item item-tool status-' + item.status;
+    /** @type {HTMLElement} */ (node.querySelector('.tool-name')).textContent = item.name;
+    const summary = /** @type {HTMLElement} */ (node.querySelector('.tool-summary'));
+    summary.textContent = item.summary;
+    summary.title = item.summary;
+    /** @type {HTMLElement} */ (node.querySelector('.badge')).textContent = /** @type {any} */ (STATUS_LABELS)[item.status] || item.status;
+
+    const approval = /** @type {HTMLElement} */ (node.querySelector('.approval'));
+    approval.hidden = item.status !== 'approval';
+    if (item.status === 'approval') {
+      const note = /** @type {HTMLElement} */ (node.querySelector('.approval-note'));
+      const warning = item.approvalWarning ? '<div class="approval-warning"></div>' : '';
+      if (item.approvalKind === 'command') {
+        note.innerHTML = 'Run this command?<pre class="cmd"></pre>';
+        /** @type {HTMLElement} */ (note.querySelector('.cmd')).textContent = item.approvalNote || item.summary;
+      } else if (item.approvalKind === 'write') {
+        note.textContent = (item.approvalNote || 'Change a file') + '. Review the diff in the editor, then approve or reject.';
+      } else {
+        note.textContent = (item.approvalNote || 'Read') + '?';
+      }
+      if (warning) {
+        note.insertAdjacentHTML('afterbegin', warning);
+        /** @type {HTMLElement} */ (note.querySelector('.approval-warning')).textContent = '⚠ ' + item.approvalWarning;
+      }
+    }
+    /** @type {HTMLElement} */ (node.querySelector('.args')).textContent = item.args || '{}';
+    // Commands also appear as plain text (the arguments are JSON, with escaped quotes and backslashes).
+    const command = commandOf(item);
+    /** @type {HTMLElement} */ (node.querySelector('.tool-copy')).hidden = !command;
+    /** @type {HTMLElement} */ (node.querySelector('.cmd-label')).hidden = !command;
+    const cmdline = /** @type {HTMLElement} */ (node.querySelector('.cmdline'));
+    cmdline.hidden = !command;
+    cmdline.textContent = command;
+    const output = /** @type {HTMLElement} */ (node.querySelector('.output'));
+    output.textContent = item.output || '';
+    output.hidden = !item.output;
+    /** @type {HTMLElement} */ (node.querySelector('.out-label')).hidden = !item.output;
+    // Show live command output while it runs.
+    if (item.name === 'run_command' && item.status === 'running' && item.output) {
+      /** @type {HTMLDetailsElement} */ (node.querySelector('.tool-details')).open = true;
+      output.scrollTop = output.scrollHeight;
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Header, context meter and settings
+
+  function activeProfile() {
+    return state && state.profiles.find((/** @type {any} */ p) => p.id === state.activeProfileId);
+  }
+
+  /** @param {any} m */
+  function modelLabel(m) {
+    const bits = [];
+    if (m.loaded) bits.push('loaded');
+    if (m.loadedContext) bits.push(fmt(m.loadedContext) + ' ctx');
+    else if (m.maxContext) bits.push('max ' + fmt(m.maxContext) + ' ctx');
+    return bits.length ? m.id + '  (' + bits.join(', ') + ')' : m.id;
+  }
+
+  /** @param {HTMLElement} el */
+  function isFocused(el) {
+    return document.activeElement === el;
+  }
+
+  function renderState() {
+    if (!state) return;
+    const profile = activeProfile();
+
+    // Profiles
+    ui.profileSelect.innerHTML = '';
+    for (const p of state.profiles) {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = p.name;
+      ui.profileSelect.appendChild(opt);
+    }
+    ui.profileSelect.value = state.activeProfileId;
+    ui.profileSelect.disabled = state.busy;
+
+    // Models (the model used by the current mode)
+    ui.modelSelect.innerHTML = '';
+    const current = state.activeModel;
+    if (state.modelsLoading) {
+      addOption(ui.modelSelect, current || '', 'Loading models…');
+    } else {
+      if (!state.models.length && !current) addOption(ui.modelSelect, '', state.modelsError ? 'No models (connection failed)' : 'No models found');
+      if (current && !state.models.some((/** @type {any} */ m) => m.id === current)) addOption(ui.modelSelect, current, current + '  (not listed by the server)');
+      for (const m of state.models) addOption(ui.modelSelect, m.id, modelLabel(m));
+      addOption(ui.modelSelect, '__enter__', 'Enter a model name…');
+      ui.modelSelect.value = current || '';
+    }
+    ui.modelSelect.disabled = state.busy || state.modelsLoading;
+    ui.refreshBtn.disabled = state.modelsLoading;
+
+    // Which model the header shows, and the fallback model.
+    const infoBits = [];
+    if (state.modelSetup && state.modelSetup.separatePlan) infoBits.push(state.slotRole === 'plan' ? 'Plan model' : 'Act model');
+    if (state.fallbackLabel && state.settings.mode === 'act') infoBits.push('Fallback: ' + state.fallbackLabel);
+    ui.slotInfo.hidden = !infoBits.length;
+    ui.slotInfo.textContent = infoBits.join(' · ');
+
+    if (state.modelsError) {
+      showStatus(ui.modelStatus, false, state.modelsError);
+    } else if (state.modelWarnings && state.modelWarnings.length) {
+      showStatus(ui.modelStatus, false, state.modelWarnings.join('\n'), 'warn');
+    } else {
+      ui.modelStatus.hidden = true;
+    }
+
+    // Settings controls
+    const s = state.settings;
+    ui.modeSelect.value = s.mode;
+    ui.aaRead.checked = s.autoApproveReads;
+    ui.aaWrite.checked = s.autoApproveWrites;
+    ui.aaCmd.checked = s.autoApproveCommands;
+    ui.aaWeb.checked = !!s.autoApproveWeb;
+    ui.aaPush.value = s.autoApproveGitPush || 'ask';
+    renderAutoApproveSummary();
+    ui.stCompact.checked = s.compactionEnabled;
+    if (!isFocused(ui.stThreshold)) ui.stThreshold.value = String(Math.round(s.compactionThreshold * 100));
+    ui.stThresholdVal.textContent = ui.stThreshold.value;
+    if (!isFocused(ui.stDefaultCtx)) ui.stDefaultCtx.value = String(s.defaultContextWindow);
+    if (!isFocused(ui.stMaxOut)) ui.stMaxOut.value = String(s.maxOutputTokens);
+    // The system prompt box keeps unsaved typing.
+    if (!promptDirty) {
+      ui.stPrompt.value = s.systemPrompt || '';
+      ui.stPromptMode.value = s.systemPromptMode || 'add';
+    }
+    ui.stPromptHint.textContent =
+      state.systemPromptSource === 'workspace'
+        ? "This workspace's .vscode/settings.json sets the system prompt, so it is used here and changes are saved there."
+        : 'Sent with every request. Environment details, project rules and context-management notes are always included.';
+
+    // Busy state
+    // While busy, Send queues the message (it runs when the agent is done).
+    ui.sendBtn.textContent = state.busy ? 'Queue' : 'Send';
+    ui.sendBtn.title = state.busy ? 'Queue this message: it is sent when the agent finishes' : 'Send (Enter)';
+    ui.stopBtn.hidden = !state.busy;
+    ui.compactBtn.disabled = state.busy;
+    renderQueued();
+
+    // Settings form
+    if (!ui.settingsPanel.hidden) {
+      if (!editingNew && !formDirty) {
+        const p = state.profiles.find((/** @type {any} */ x) => x.id === formProfileId) || profile;
+        fillForm(p, false);
+      } else {
+        updateFormHints();
+      }
+    }
+    renderUsage();
+    updateVisionWarning();
+
+    // Workspace trust: the trust screen comes before everything else, including the setup wizard.
+    const trust = state.trust || { trusted: true, restricted: false };
+    const trustGate = !trust.trusted && !trust.restricted;
+    // Then an encrypted, locked chat history: nothing is shown until it is unlocked.
+    const enc = state.historyLock || { enabled: false, locked: false, remembered: false };
+    const lockGate = !trustGate && enc.enabled && enc.locked;
+    const gate = trustGate || lockGate;
+    ui.trustGate.hidden = !trustGate;
+    ui.lockGate.hidden = !lockGate;
+    ui.app.classList.toggle('trust-mode', gate);
+    ui.trustPath.textContent = trust.folder || '';
+    ui.restrictedBanner.hidden = trust.trusted || !trust.restricted;
+    renderEncryption(enc);
+    if (!gate && state.needsOnboarding && !obShownOnce) {
+      obShownOnce = true;
+      showOnboarding('welcome');
+    }
+
+    // Loaded rules and skills (settings panel).
+    const project = state.project || { rules: [], skills: [], truncated: false };
+    const ruleTokens = project.rules.reduce((/** @type {number} */ s, /** @type {any} */ r) => s + r.tokens, 0);
+    ui.projectInfo.textContent =
+      (project.rules.length
+        ? `${project.rules.length} rule file${project.rules.length === 1 ? '' : 's'} (~${fmt(ruleTokens)} tokens per request): ${project.rules.map((/** @type {any} */ r) => r.label).join(', ')}.`
+        : 'No rules loaded. Add AGENTS.md, .clinerules or .local-agent/rules/*.md to the project, or ~/.local-agent/rules/*.md for all projects.') +
+      (project.truncated ? ' Cut off to fit the context window.' : '') +
+      ` ${project.skills.length ? `Skills: ${project.skills.map((/** @type {any} */ s) => s.name).join(', ')}.` : 'No skills installed.'}` +
+      (trust.trusted ? '' : ' (Project rules and skills are off until you trust this folder.)');
+
+    // Keep the wizard's provider lists current (e.g. after adding a provider). A slot waiting for a
+    // provider that was just saved selects it as soon as it shows up, and loads its models.
+    if (!ui.onboarding.hidden && obStep === 'models') {
+      for (const name of ['act', 'plan', 'fallback']) {
+        const el = slotEl(name);
+        const pSel = /** @type {HTMLSelectElement | null} */ (el.querySelector('.ob-profile'));
+        if (pSel && fillProfileOptions(pSel, pSel.dataset.pending || pSel.value)) loadSlotModels(el, el.dataset.want || '');
+      }
+    }
+  }
+
+  /** @param {HTMLSelectElement} select @param {string} value @param {string} label */
+  function addOption(select, value, label) {
+    const opt = document.createElement('option');
+    opt.value = value;
+    opt.textContent = label;
+    select.appendChild(opt);
+  }
+
+  function renderUsage() {
+    if (!state) return;
+    const u = state.usage;
+    const ratio = u.contextWindow ? u.promptTokens / u.contextWindow : 0;
+    ui.meterFill.style.width = Math.min(100, ratio * 100).toFixed(1) + '%';
+    ui.meterMark.hidden = !u.autoCompact;
+    ui.meterMark.style.left = (u.threshold * 100).toFixed(1) + '%';
+    ui.meter.classList.toggle('warn', ratio >= u.threshold * 0.75 && ratio < u.threshold);
+    ui.meter.classList.toggle('danger', ratio >= u.threshold);
+    ui.ctxLabel.textContent = '~' + fmt(u.promptTokens) + ' / ' + fmt(u.contextWindow) + ' tokens (' + Math.round(ratio * 100) + '%)';
+    ui.ctxSource.textContent =
+      (/** @type {any} */ (SOURCE_LABELS)[u.source] || '') + (u.compactions ? ' · compacted ' + u.compactions + '×' : '');
+    ui.contextBox.title =
+      u.description + '\n' + (u.autoCompact ? 'Auto-compaction starts at ' + Math.round(u.threshold * 100) + '% of the window.' : 'Auto-compaction is off.');
+  }
+
+  /** @param {HTMLElement} el @param {boolean} ok @param {string} text @param {string} [cls] */
+  function showStatus(el, ok, text, cls) {
+    el.hidden = false;
+    el.textContent = text;
+    el.className = 'status-line ' + (cls || (ok ? 'ok' : 'err'));
+  }
+
+  // ---------- Save chat panel ----------
+
+  /** @param {string} format */
+  function extFor(format) {
+    return format === 'json' ? '.json' : '.md';
+  }
+
+  function updateNamePlaceholder() {
+    ui.svName.placeholder = saveSuggestedBase ? saveSuggestedBase + extFor(ui.svFormat.value) : '';
+  }
+
+  // ---------- Chat history encryption ----------
+
+  /** @param {{enabled: boolean, locked: boolean, remembered: boolean}} enc */
+  function renderEncryption(enc) {
+    ui.encStatus.textContent = !enc.enabled
+      ? 'Off: the chat history is stored as plain text on this computer.'
+      : enc.locked
+        ? 'On, locked: enter the passphrase to open the chats in this window.'
+        : enc.remembered
+          ? 'On, unlocked. The passphrase is remembered on this computer.'
+          : 'On, unlocked. The passphrase is asked for each time VSCodium starts.';
+    ui.encSetup.hidden = enc.enabled;
+    ui.encUnlock.hidden = !enc.enabled || !enc.locked;
+    ui.encLock.hidden = !enc.enabled || enc.locked;
+    ui.encChange.hidden = !enc.enabled;
+    ui.encOff.hidden = !enc.enabled;
+    ui.encRememberRow.hidden = !enc.enabled || enc.locked;
+    ui.encRemember.checked = enc.remembered;
+    // The wizard only offers to turn it on.
+    ui.obEncryptRow.hidden = enc.enabled;
+  }
+
+  /** @param {string} action */
+  const encryption = (action) => post({ type: 'historyEncryption', action });
+  ui.encSetup.addEventListener('click', () => encryption('setup'));
+  ui.encUnlock.addEventListener('click', () => encryption('unlock'));
+  ui.encLock.addEventListener('click', () => encryption('lock'));
+  ui.encChange.addEventListener('click', () => encryption('change'));
+  ui.encOff.addEventListener('click', () => encryption('disable'));
+  ui.encRemember.addEventListener('change', () => encryption(ui.encRemember.checked ? 'remember' : 'forget'));
+  ui.lockUnlock.addEventListener('click', () => encryption('unlock'));
+  ui.lockForgot.addEventListener('click', () => encryption('reset'));
+
+  // ---------- Auto-approve ----------
+
+  function renderAutoApproveSummary() {
+    const on = [];
+    if (ui.aaRead.checked) on.push('Read');
+    if (ui.aaWrite.checked) on.push('Edit');
+    if (ui.aaCmd.checked) on.push('Commands');
+    if (ui.aaWeb.checked) on.push('Web');
+    const push = ui.aaPush.value;
+    if (push === 'auto') on.push('Git push');
+    let text = on.length ? on.join(', ') : 'None';
+    if (push === 'block') text += ' · push blocked';
+    ui.aaSummary.textContent = text;
+    ui.aaToggle.title = 'Auto-approve: ' + text + (push === 'ask' ? ' · git push asks' : '');
+  }
+
+  /** @param {boolean} [open] */
+  function toggleAutoApprove(open) {
+    const show = open === undefined ? ui.aaPanel.hidden : open;
+    ui.aaPanel.hidden = !show;
+    ui.aaToggle.setAttribute('aria-expanded', String(show));
+    ui.aaToggle.classList.toggle('open', show);
+  }
+
+  // ---------- Chat history ----------
+
+  /** @param {number} t */
+  function shortDate(t) {
+    const d = new Date(t);
+    const now = new Date();
+    const time = d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+    if (d.toDateString() === now.toDateString()) return time;
+    const yesterday = new Date(now.getTime() - 86_400_000);
+    if (d.toDateString() === yesterday.toDateString()) return 'Yesterday ' + time;
+    return d.toLocaleDateString(undefined, d.getFullYear() === now.getFullYear() ? { month: 'short', day: 'numeric' } : { year: 'numeric', month: 'short', day: 'numeric' });
+  }
+
+  /** @param {any} e @param {boolean} compact */
+  function historyRow(e, compact) {
+    const row = document.createElement('div');
+    row.className = 'history-item' + (e.current ? ' current' : '');
+    row.setAttribute('role', 'listitem');
+    row.tabIndex = 0;
+    row.title = e.title + (e.workspacePath ? '\nWorkspace: ' + e.workspacePath : '') + '\nLast used: ' + new Date(e.updated).toLocaleString();
+
+    const top = document.createElement('div');
+    top.className = 'history-top';
+    const title = document.createElement('div');
+    title.className = 'history-title';
+    title.textContent = e.title;
+    const date = document.createElement('span');
+    date.className = 'history-date';
+    date.textContent = shortDate(e.updated);
+    top.append(title, date);
+    row.append(top);
+
+    const meta = document.createElement('div');
+    meta.className = 'history-meta';
+    if (e.workspaceName) {
+      const ws = document.createElement('span');
+      ws.className = 'history-ws' + (e.sameWorkspace ? ' here' : '');
+      ws.textContent = (e.sameWorkspace ? '● ' : '') + e.workspaceName;
+      meta.append(ws);
+    } else {
+      const ws = document.createElement('span');
+      ws.className = 'history-ws';
+      ws.textContent = 'No folder';
+      meta.append(ws);
+    }
+    const bits = [];
+    if (e.current) bits.push('open now');
+    if (!compact && e.model) bits.push(e.model);
+    bits.push(e.messages + (e.messages === 1 ? ' message' : ' messages'));
+    if (!compact && e.tokens) bits.push('~' + fmt(e.tokens) + ' tokens');
+    const info = document.createElement('span');
+    info.textContent = bits.join(' · ');
+    meta.append(info);
+    row.append(meta);
+
+    const open = () => {
+      post({ type: 'openHistoryTask', id: e.id });
+      closeHistory();
+    };
+    row.addEventListener('click', open);
+    row.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && ev.target === row) open();
+    });
+
+    if (!compact) {
+      const actions = document.createElement('div');
+      actions.className = 'history-actions';
+      if (e.workspaceName && !e.sameWorkspace) {
+        const ws = document.createElement('button');
+        ws.className = 'link-btn';
+        ws.textContent = 'Open workspace';
+        ws.disabled = !e.canOpenWorkspace;
+        ws.title = e.canOpenWorkspace
+          ? 'Open ' + (e.workspacePath || e.workspaceName) + ' (in a new window when this one has a folder open) and continue this chat there'
+          : 'The folder or workspace file no longer exists: ' + (e.workspacePath || '');
+        ws.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          post({ type: 'openHistoryWorkspace', id: e.id });
+        });
+        actions.append(ws);
+      }
+      const del = document.createElement('button');
+      del.className = 'link-btn danger';
+      del.textContent = historyConfirmId === e.id ? 'Click again to delete' : 'Delete';
+      del.title = 'Delete this chat from the history';
+      del.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        if (historyConfirmId === e.id) {
+          historyConfirmId = '';
+          post({ type: 'deleteHistory', id: e.id });
+          return;
+        }
+        historyConfirmId = e.id;
+        clearTimeout(historyConfirmTimer);
+        historyConfirmTimer = setTimeout(() => {
+          historyConfirmId = '';
+          renderHistory();
+        }, 4000);
+        renderHistory();
+      });
+      actions.append(del);
+      row.append(actions);
+    }
+    return row;
+  }
+
+  function renderHistory() {
+    // Start screen: the latest chats.
+    const recent = historyEntries.filter((e) => !e.current).slice(0, 3);
+    ui.recentBox.hidden = !historyEnabled || !recent.length;
+    ui.recentList.innerHTML = '';
+    for (const e of recent) ui.recentList.append(historyRow(e, true));
+
+    if (ui.historyPanel.hidden) return;
+    const q = ui.historySearch.value.trim().toLowerCase();
+    const here = ui.historyHere.checked;
+    const shown = historyEntries.filter(
+      (e) =>
+        (!here || e.sameWorkspace) &&
+        (!q || e.title.toLowerCase().includes(q) || (e.workspaceName || '').toLowerCase().includes(q) || (e.model || '').toLowerCase().includes(q)),
+    );
+    ui.historyList.innerHTML = '';
+    for (const e of shown) ui.historyList.append(historyRow(e, false));
+    ui.historyEmpty.hidden = shown.length > 0;
+    ui.historyEmpty.textContent = !historyEnabled
+      ? 'The chat history is off (setting localAgent.chatHistory.maxEntries is 0).'
+      : historyLocked
+        ? 'The chat history is encrypted and locked. Unlock it with your passphrase (⚙ → Chat history encryption).'
+        : historyEntries.length
+        ? 'No chats match.'
+        : 'No saved chats yet. Chats appear here after the first reply.';
+    ui.historyClear.hidden = !historyEntries.some((e) => !e.current);
+  }
+
+  function openHistory() {
+    closeSettings();
+    closeSave();
+    ui.historyPanel.hidden = false;
+    post({ type: 'listHistory' }); // other windows may have added chats
+    renderHistory();
+    ui.historySearch.focus();
+  }
+
+  function closeHistory() {
+    ui.historyPanel.hidden = true;
+  }
+
+  // ---------- Icon ----------
+
+  const ICON_HINT = ui.iconHint.textContent;
+
+  /** @param {any} view */
+  function renderIcon(view) {
+    // Preset SVGs are generated by the extension; a custom image is only ever shown as an <img>.
+    ui.welcomeIcon.innerHTML = '';
+    if (view.choice === 'custom' && view.customUrl) {
+      const img = document.createElement('img');
+      img.src = view.customUrl;
+      img.alt = '';
+      ui.welcomeIcon.append(img);
+    } else if (view.startSvg) {
+      ui.welcomeIcon.innerHTML = view.startSvg;
+    }
+    ui.iconGrid.innerHTML = '';
+    const options = [...view.presets];
+    if (view.customUrl) options.push({ id: 'custom', label: 'Your image', url: view.customUrl });
+    for (const p of options) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'icon-choice' + (p.id === view.choice ? ' selected' : '');
+      b.setAttribute('role', 'radio');
+      b.setAttribute('aria-checked', String(p.id === view.choice));
+      b.title = p.label;
+      if (p.url) {
+        const img = document.createElement('img');
+        img.src = p.url;
+        img.alt = '';
+        b.append(img);
+      } else {
+        b.innerHTML = p.svg;
+      }
+      const label = document.createElement('span');
+      label.textContent = p.label;
+      b.append(label);
+      b.addEventListener('click', () => post({ type: 'setIcon', choice: p.id }));
+      ui.iconGrid.append(b);
+    }
+    ui.iconHint.textContent = view.problem
+      ? view.problem
+      : view.reloadNeeded
+        ? 'Reload the window (Developer: Reload Window) to show the new icon in the activity bar.'
+        : ICON_HINT;
+    ui.iconHint.classList.toggle('warn-text', !!(view.problem || view.reloadNeeded));
+  }
+
+  ui.iconCustom.addEventListener('click', () => post({ type: 'pickCustomIcon' }));
+
+  function openSave() {
+    closeSettings();
+    closeHistory();
+    ui.savePanel.hidden = false;
+    ui.svStatus.hidden = true;
+    saveFolderEdited = false;
+    post({ type: 'getSaveDefaults' });
+  }
+
+  function closeSave() {
+    ui.savePanel.hidden = true;
+  }
+
+  /** @param {boolean} ok @param {string} text @param {string} [path] */
+  function showSaveStatus(ok, text, path) {
+    ui.svStatus.hidden = false;
+    ui.svStatus.className = 'status-line ' + (ok ? 'ok' : 'err');
+    ui.svStatusText.textContent = text;
+    lastSavedPath = path || '';
+    ui.svOpen.hidden = !path;
+  }
+
+  /** @param {any} msg */
+  function applySaveDefaults(msg) {
+    if (!saveFolderEdited || !ui.svFolder.value.trim()) ui.svFolder.value = msg.folder;
+    saveSuggestedBase = msg.suggestedBase;
+    ui.svFormat.value = msg.format;
+    updateNamePlaceholder();
+    ui.svSave.disabled = !msg.hasItems;
+    ui.svAuto.checked = msg.autoSave;
+    ui.svAutoInfo.textContent = msg.autoSave
+      ? msg.autoSavePath
+        ? 'Auto-saving to ' + msg.autoSavePath
+        : 'This chat will be saved automatically after the next reply.'
+      : 'Each chat session gets its own file in the folder above. New task starts a new file.';
+    if (!msg.hasItems && ui.svStatus.hidden) showSaveStatus(false, 'There is nothing to save yet. Send a message first.');
+  }
+
+  function saveNow() {
+    if (ui.svSave.disabled) return;
+    const fileName = ui.svName.value.trim() || ui.svName.placeholder;
+    post({ type: 'saveChat', folder: ui.svFolder.value, fileName, format: ui.svFormat.value });
+    showSaveStatus(true, 'Saving…');
+  }
+
+  function openSettings() {
+    closeSave();
+    closeHistory();
+    ui.settingsPanel.hidden = false;
+    fillForm(activeProfile(), true);
+    ui.pfName.focus();
+  }
+
+  function closeSettings() {
+    ui.settingsPanel.hidden = true;
+    editingNew = false;
+    formDirty = false;
+    resetPromptFields(); // unsaved prompt edits are dropped, so reopening shows what is really used
+  }
+
+  /** @param {string} id */
+  function presetById(id) {
+    return state && state.presets ? state.presets.find((/** @type {any} */ x) => x.id === id) : undefined;
+  }
+
+  /** Which preset a profile corresponds to (stored id, else matched by address). @param {any} p */
+  function presetFor(p) {
+    if (!p) return 'custom';
+    if (p.preset && presetById(p.preset)) return p.preset;
+    const match = state && state.presets ? state.presets.find((/** @type {any} */ x) => x.baseUrl && x.baseUrl === p.baseUrl) : undefined;
+    return match ? match.id : p.kind === 'lmstudio' ? 'lmstudio' : 'custom';
+  }
+
+  function renderPresetOptions() {
+    if (!state || !state.presets || ui.pfPreset.options.length) return;
+    for (const x of state.presets) addOption(ui.pfPreset, x.id, x.label);
+  }
+
+  /** Fills the form from a preset when the user picks one. */
+  function applyPreset() {
+    const x = presetById(ui.pfPreset.value);
+    if (!x) return;
+    const names = (state.presets || []).map((/** @type {any} */ y) => y.label);
+    if (!ui.pfName.value.trim() || names.includes(ui.pfName.value) || ui.pfName.value === 'OpenAI-compatible server') ui.pfName.value = x.label;
+    ui.pfKind.value = x.kind;
+    if (x.baseUrl || x.id === 'custom') ui.pfUrl.value = x.baseUrl;
+    ui.pfReasoning.checked = !!x.sendReasoning;
+    formDirty = true;
+    updateFormHints();
+  }
+
+  /** @param {any} p @param {boolean} resetStatus */
+  function fillForm(p, resetStatus) {
+    renderPresetOptions();
+    editingNew = !p;
+    formProfileId = p ? p.id : null;
+    ui.pfPreset.value = presetFor(p);
+    ui.pfName.value = p ? p.name : 'OpenAI-compatible server';
+    ui.pfKind.value = p ? p.kind : 'openai';
+    ui.pfUrl.value = p ? p.baseUrl : '';
+    ui.pfCtx.value = p && p.contextWindowOverride ? String(p.contextWindowOverride) : '';
+    ui.pfReasoning.checked = !!(p && p.sendReasoning);
+    if (resetStatus) {
+      ui.pfKey.value = '';
+      ui.pfStatus.hidden = true;
+    }
+    formDirty = false;
+    updateFormHints();
+  }
+
+  function updateFormHints() {
+    const preset = presetById(ui.pfPreset.value);
+    ui.pfPresetNote.textContent = preset ? preset.note : '';
+    ui.pfKeyLink.hidden = !(preset && preset.keyUrl);
+    const kind = ui.pfKind.value;
+    ui.pfUrl.placeholder = kind === 'lmstudio' ? 'http://localhost:1234/v1' : 'https://api.openai.com/v1';
+    ui.pfUrlHint.textContent =
+      kind === 'lmstudio'
+        ? 'LM Studio server address (Developer tab → Start Server). Default: http://localhost:1234/v1'
+        : 'Base URL including /v1, e.g. https://api.openai.com/v1, http://localhost:8000/v1 (vLLM), http://localhost:11434/v1 (Ollama), https://openrouter.ai/api/v1';
+    if (!editingNew) copyKeyFrom = '';
+    const hasKey = !!(formProfileId && state && state.keyStatus[formProfileId]);
+    const copied = editingNew && copyKeyFrom && state ? state.profiles.find((/** @type {any} */ p) => p.id === copyKeyFrom) : undefined;
+    ui.pfKey.placeholder = hasKey || copied ? '•••••••• (saved)' : 'Paste the API key';
+    ui.pfKeyStatus.textContent = copied
+      ? 'The API key saved for "' + copied.name + '" is copied to the new profile. Type a key to use a different one.'
+      : hasKey
+        ? 'A key is saved in VS Code secret storage. Type a new key to replace it.'
+        : kind === 'lmstudio'
+          ? 'Optional: only needed when authentication is enabled in LM Studio.'
+          : 'No key saved.';
+    ui.pfKeyClear.hidden = !hasKey;
+    ui.pfDelete.hidden = editingNew || !state || state.profiles.length <= 1;
+    ui.pfDuplicate.hidden = editingNew || !formProfileId;
+    ui.pfSave.textContent = editingNew ? 'Create profile' : 'Save';
+  }
+
+  function formData() {
+    const ctx = Number(ui.pfCtx.value);
+    return {
+      id: editingNew ? undefined : formProfileId || undefined,
+      name: ui.pfName.value,
+      kind: ui.pfKind.value,
+      baseUrl: ui.pfUrl.value,
+      contextWindowOverride: ctx > 0 ? ctx : undefined,
+      preset: ui.pfPreset.value,
+      sendReasoning: ui.pfReasoning.checked,
+    };
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Events
+
+  ui.profileSelect.addEventListener('change', () => {
+    formProfileId = ui.profileSelect.value;
+    editingNew = false;
+    formDirty = false;
+    post({ type: 'selectProfile', id: ui.profileSelect.value });
+  });
+  ui.modelSelect.addEventListener('change', () => {
+    if (ui.modelSelect.value === '__enter__') post({ type: 'enterModel' });
+    else if (ui.modelSelect.value) post({ type: 'selectModel', model: ui.modelSelect.value });
+  });
+  ui.refreshBtn.addEventListener('click', () => post({ type: 'refreshModels' }));
+  ui.settingsBtn.addEventListener('click', () => (ui.settingsPanel.hidden ? openSettings() : closeSettings()));
+  ui.closeSettings.addEventListener('click', closeSettings);
+  ui.compactBtn.addEventListener('click', () => post({ type: 'compact' }));
+
+  for (const el of [ui.pfName, ui.pfUrl, ui.pfCtx]) el.addEventListener('input', () => (formDirty = true));
+  ui.pfReasoning.addEventListener('change', () => (formDirty = true));
+  ui.pfPreset.addEventListener('change', applyPreset);
+  ui.pfKeyLink.addEventListener('click', () => {
+    const x = presetById(ui.pfPreset.value);
+    if (x && x.keyUrl) post({ type: 'openLink', url: x.keyUrl });
+  });
+  ui.pfKind.addEventListener('change', () => {
+    formDirty = true;
+    if (ui.pfKind.value === 'lmstudio' && !ui.pfUrl.value.trim()) ui.pfUrl.value = 'http://localhost:1234/v1';
+    updateFormHints();
+  });
+  ui.pfSave.addEventListener('click', () => {
+    const apiKey = ui.pfKey.value.trim();
+    const copy = editingNew && copyKeyFrom ? copyKeyFrom : undefined;
+    post({ type: 'saveProfile', profile: formData(), apiKey: apiKey || undefined, copyKeyFrom: copy });
+    ui.pfKey.value = '';
+    formDirty = false;
+    showStatus(ui.pfStatus, true, 'Saving…');
+  });
+  ui.pfTest.addEventListener('click', () => {
+    const copy = editingNew && copyKeyFrom ? copyKeyFrom : undefined;
+    post({ type: 'testConnection', profile: formData(), apiKey: ui.pfKey.value.trim() || undefined, copyKeyFrom: copy });
+    showStatus(ui.pfStatus, true, 'Testing the connection…');
+  });
+  ui.pfNew.addEventListener('click', () => {
+    copyKeyFrom = '';
+    fillForm(null, true);
+    ui.pfName.focus();
+    ui.pfName.select();
+  });
+  // A new profile with the same address and API key (the key is copied by the extension, never shown here).
+  ui.pfDuplicate.addEventListener('click', () => {
+    const source = state && state.profiles.find((/** @type {any} */ p) => p.id === formProfileId);
+    if (!source) return;
+    fillForm(source, true);
+    editingNew = true;
+    formProfileId = null;
+    copyKeyFrom = state.keyStatus[source.id] ? source.id : '';
+    ui.pfName.value = source.name + ' (copy)';
+    formDirty = true;
+    updateFormHints();
+    ui.pfName.focus();
+    ui.pfName.select();
+  });
+  ui.pfDelete.addEventListener('click', () => {
+    if (formProfileId) post({ type: 'deleteProfile', id: formProfileId });
+  });
+  ui.pfKeyClear.addEventListener('click', () => {
+    if (!formProfileId) return;
+    post({ type: 'saveProfile', profile: formData(), clearKey: true });
+    showStatus(ui.pfStatus, true, 'Removing the saved key…');
+  });
+
+  ui.stCompact.addEventListener('change', () => post({ type: 'setting', key: 'compactionEnabled', value: ui.stCompact.checked }));
+  ui.stThreshold.addEventListener('input', () => (ui.stThresholdVal.textContent = ui.stThreshold.value));
+  ui.stThreshold.addEventListener('change', () => post({ type: 'setting', key: 'compactionThreshold', value: Number(ui.stThreshold.value) / 100 }));
+  ui.stDefaultCtx.addEventListener('change', () => {
+    const v = Number(ui.stDefaultCtx.value);
+    if (v >= 1024) post({ type: 'setting', key: 'defaultContextWindow', value: Math.floor(v) });
+  });
+  ui.stMaxOut.addEventListener('change', () => {
+    const v = Number(ui.stMaxOut.value);
+    if (v >= 0) post({ type: 'setting', key: 'maxOutputTokens', value: Math.floor(v) });
+  });
+  ui.openVsSettings.addEventListener('click', () => post({ type: 'openVsSettings' }));
+
+  // System prompt
+  /** @param {string} text @param {string} mode */
+  function saveSystemPrompt(text, mode) {
+    post({ type: 'setting', key: 'systemPrompt', value: text.trim() });
+    post({ type: 'setting', key: 'systemPromptMode', value: mode === 'replace' ? 'replace' : 'add' });
+  }
+  const markPromptDirty = () => {
+    promptDirty = true;
+    ui.stPromptStatus.textContent = 'Not saved yet';
+  };
+  ui.stPrompt.addEventListener('input', markPromptDirty);
+  ui.stPromptMode.addEventListener('change', markPromptDirty);
+  ui.stPromptSave.addEventListener('click', () => {
+    if (ui.stPromptMode.value === 'replace' && !ui.stPrompt.value.trim()) {
+      ui.stPromptStatus.textContent = 'Enter a prompt first: an empty prompt cannot replace the built-in one.';
+      return;
+    }
+    saveSystemPrompt(ui.stPrompt.value, ui.stPromptMode.value);
+    promptDirty = false;
+    const where = state && state.systemPromptSource === 'workspace' ? " in this workspace's settings (.vscode/settings.json)" : '';
+    ui.stPromptStatus.textContent = ui.stPrompt.value.trim() ? `Saved${where}. Used from the next request.` : `Saved${where}: no system prompt.`;
+  });
+
+  /** Shows the saved system prompt (dropping unsaved edits). */
+  function resetPromptFields() {
+    promptDirty = false;
+    ui.stPromptStatus.textContent = '';
+    if (!state) return;
+    ui.stPrompt.value = state.settings.systemPrompt || '';
+    ui.stPromptMode.value = state.settings.systemPromptMode || 'add';
+  }
+
+  ui.modeSelect.addEventListener('change', () => post({ type: 'switchMode', mode: ui.modeSelect.value }));
+  ui.aaRead.addEventListener('change', () => post({ type: 'setting', key: 'autoApproveReads', value: ui.aaRead.checked }));
+  ui.aaWrite.addEventListener('change', () => post({ type: 'setting', key: 'autoApproveWrites', value: ui.aaWrite.checked }));
+  ui.aaCmd.addEventListener('change', () => post({ type: 'setting', key: 'autoApproveCommands', value: ui.aaCmd.checked }));
+  ui.aaWeb.addEventListener('change', () => post({ type: 'setting', key: 'autoApproveWeb', value: ui.aaWeb.checked }));
+  ui.aaPush.addEventListener('change', () => post({ type: 'setting', key: 'autoApproveGitPush', value: ui.aaPush.value }));
+  for (const el of [ui.aaRead, ui.aaWrite, ui.aaCmd, ui.aaWeb, ui.aaPush]) el.addEventListener('change', renderAutoApproveSummary);
+  ui.aaToggle.addEventListener('click', () => toggleAutoApprove());
+
+  // History
+  ui.viewAllHistory.addEventListener('click', openHistory);
+  ui.closeHistory.addEventListener('click', closeHistory);
+  ui.historySearch.addEventListener('input', renderHistory);
+  ui.historyHere.addEventListener('change', renderHistory);
+  ui.historyClear.addEventListener('click', () => post({ type: 'clearHistory' }));
+
+  // ---------- Setup wizard ----------
+
+  /** @param {string} [step] */
+  function showOnboarding(step) {
+    closeSettings();
+    closeSave();
+    ui.app.classList.add('onboarding-mode');
+    ui.onboarding.hidden = false;
+    goStep(step || 'welcome');
+  }
+
+  function hideOnboarding() {
+    ui.onboarding.hidden = true;
+    ui.app.classList.remove('onboarding-mode');
+    obDraft = null;
+  }
+
+  /** @param {string} step */
+  function goStep(step) {
+    obStep = step;
+    for (const el of ui.onboarding.querySelectorAll('.ob-step')) /** @type {HTMLElement} */ (el).hidden = /** @type {HTMLElement} */ (el).dataset.step !== step;
+    if (step === 'provider') prepareProviderStep();
+    if (step === 'models') prepareModelsStep();
+    if (step === 'chats') prepareChatsStep();
+  }
+
+  function prepareProviderStep() {
+    if (!ui.obPreset.options.length && state) for (const x of state.presets) addOption(ui.obPreset, x.id, x.label);
+    if (!ui.obPreset.value) ui.obPreset.value = 'lmstudio';
+    fillSavedConnections();
+    applyObPreset(!ui.obUrl.value);
+    ui.obKey.value = '';
+    ui.obStatus.hidden = true;
+    updateObKeyHint();
+  }
+
+  /** "Start from": a new connection, or one saved earlier (its address and API key are reused). */
+  function fillSavedConnections() {
+    ui.obSaved.innerHTML = '';
+    addOption(ui.obSaved, '', 'New connection');
+    for (const p of state ? state.profiles : []) {
+      const key = state.keyStatus[p.id] ? ' · key saved' : '';
+      addOption(ui.obSaved, p.id, p.name + ' (' + p.baseUrl + ')' + key);
+    }
+    ui.obSaved.value = obProfileId && state.profiles.some((/** @type {any} */ p) => p.id === obProfileId) ? obProfileId : '';
+  }
+
+  function updateObKeyHint() {
+    const saved = obProfileId && state ? state.profiles.find((/** @type {any} */ p) => p.id === obProfileId) : undefined;
+    const hasKey = !!(saved && state.keyStatus[saved.id]);
+    ui.obKeyHint.hidden = !saved;
+    ui.obKeyHint.textContent = hasKey
+      ? 'The API key saved for "' + saved.name + '" is used. Type a key only to replace it.'
+      : 'No API key is saved for "' + (saved ? saved.name : '') + '".';
+    if (hasKey) ui.obKey.placeholder = '•••••••• (saved)';
+  }
+
+  ui.obSaved.addEventListener('change', () => {
+    const p = state && state.profiles.find((/** @type {any} */ x) => x.id === ui.obSaved.value);
+    obProfileId = p ? p.id : '';
+    if (p) {
+      ui.obPreset.value = presetFor(p);
+      applyObPreset(false);
+      ui.obUrl.value = p.baseUrl;
+    } else {
+      applyObPreset(true);
+    }
+    ui.obKey.value = '';
+    ui.obStatus.hidden = true;
+    updateObKeyHint();
+  });
+
+  /** @param {boolean} resetUrl */
+  function applyObPreset(resetUrl) {
+    const x = presetById(ui.obPreset.value);
+    if (!x) return;
+    if (resetUrl) ui.obUrl.value = x.baseUrl;
+    ui.obPresetNote.textContent = x.note;
+    ui.obKeyLink.hidden = !x.keyUrl;
+    ui.obKey.placeholder = x.kind === 'lmstudio' ? 'Not needed unless authentication is enabled in LM Studio' : 'Paste the API key';
+  }
+
+  /** @param {string} url */
+  function normUrl(url) {
+    return String(url || '').trim().replace(/\/+$/, '').toLowerCase();
+  }
+
+  /** @param {string} url */
+  function hostLabel(url) {
+    try {
+      const h = new URL(url.trim()).hostname;
+      return h === 'localhost' || /^127\./.test(h) ? 'local' : h;
+    } catch {
+      return '';
+    }
+  }
+
+  function obProfileForm() {
+    const x = presetById(ui.obPreset.value);
+    const kind = x ? x.kind : 'openai';
+    // Saving the same server again updates its profile instead of adding a copy.
+    const same = state
+      ? obProfileId
+        ? state.profiles.find((/** @type {any} */ p) => p.id === obProfileId)
+        : state.profiles.find((/** @type {any} */ p) => p.kind === kind && normUrl(p.baseUrl) === normUrl(ui.obUrl.value))
+      : undefined;
+    const host = kind === 'lmstudio' ? hostLabel(ui.obUrl.value) : '';
+    // A saved connection keeps its name unless its address was changed here.
+    const keepName = same && normUrl(same.baseUrl) === normUrl(ui.obUrl.value) && same.id !== 'lmstudio-local';
+    return {
+      id: obProfileId || (same ? same.id : undefined),
+      name: keepName ? same.name : x ? (host ? `${x.label} (${host})` : x.label) : 'Provider',
+      kind,
+      baseUrl: ui.obUrl.value,
+      preset: x ? x.id : 'custom',
+      sendReasoning: !!(x && x.sendReasoning),
+    };
+  }
+
+  /** @param {string} name */
+  function slotEl(name) {
+    return /** @type {HTMLElement} */ (ui.onboarding.querySelector('.ob-slot[data-slot="' + name + '"]'));
+  }
+
+  /** Adds provider/model pickers to a slot box (once). @param {HTMLElement} el */
+  function ensureSlotControls(el) {
+    if (el.querySelector('.ob-profile')) return;
+    const title = /** @type {HTMLElement} */ (el.querySelector('.ob-slot-title'));
+    const pSel = document.createElement('select');
+    pSel.className = 'ob-profile';
+    pSel.setAttribute('aria-label', 'Provider');
+    const mSel = document.createElement('select');
+    mSel.className = 'ob-model';
+    mSel.setAttribute('aria-label', 'Model');
+    const custom = document.createElement('input');
+    custom.className = 'ob-model-name';
+    custom.type = 'text';
+    custom.placeholder = 'Model ID, e.g. deepseek-flash';
+    custom.hidden = true;
+    const status = document.createElement('div');
+    status.className = 'hint ob-slot-status';
+    title.after(pSel, mSel, custom, status);
+    pSel.addEventListener('change', () => loadSlotModels(el, ''));
+    mSel.addEventListener('change', () => {
+      custom.hidden = mSel.value !== '__custom__';
+      if (!custom.hidden) custom.focus();
+    });
+  }
+
+  /**
+   * Fills a provider picker. A profile the view does not know yet (just saved) is remembered and selected
+   * when a later state includes it. Returns true when the selection changed.
+   * @param {HTMLSelectElement} pSel @param {string} selectedId
+   */
+  function fillProfileOptions(pSel, selectedId) {
+    const before = pSel.value;
+    pSel.innerHTML = '';
+    for (const p of state.profiles) addOption(pSel, p.id, p.name);
+    const known = state.profiles.some((/** @type {any} */ p) => p.id === selectedId);
+    if (known || !selectedId) delete pSel.dataset.pending;
+    else pSel.dataset.pending = selectedId;
+    pSel.value = known ? selectedId : state.activeProfileId;
+    return pSel.value !== before;
+  }
+
+  /** @param {HTMLElement} el @param {string} wantModel */
+  function loadSlotModels(el, wantModel) {
+    const pid = /** @type {HTMLSelectElement} */ (el.querySelector('.ob-profile')).value;
+    el.dataset.want = wantModel;
+    const entry = obModels.get(pid);
+    // Ask again after a failed or empty answer: the server may have come up since.
+    if (pid && (!entry || (!entry.loading && (entry.error || !entry.models.length)))) {
+      obModels.set(pid, { models: entry ? entry.models : [], loading: true });
+      post({ type: 'listModels', profileId: pid });
+    }
+    renderSlotModels(el);
+  }
+
+  /** @param {HTMLElement} el */
+  function renderSlotModels(el) {
+    const pid = /** @type {HTMLSelectElement} */ (el.querySelector('.ob-profile')).value;
+    const mSel = /** @type {HTMLSelectElement} */ (el.querySelector('.ob-model'));
+    const custom = /** @type {HTMLInputElement} */ (el.querySelector('.ob-model-name'));
+    const status = /** @type {HTMLElement} */ (el.querySelector('.ob-slot-status'));
+    const entry = obModels.get(pid) || { models: [], loading: true };
+    const want = el.dataset.want || (mSel.value !== '__custom__' ? mSel.value : '');
+    mSel.innerHTML = '';
+    if (entry.loading) addOption(mSel, '', 'Loading models…');
+    else if (!entry.models.length) addOption(mSel, '', 'No models found');
+    for (const m of entry.models) addOption(mSel, m.id, modelLabel(m));
+    addOption(mSel, '__custom__', 'Enter a model name…');
+    if (want && entry.models.some((/** @type {any} */ m) => m.id === want)) mSel.value = want;
+    else if (want && !entry.loading) {
+      mSel.value = '__custom__';
+      custom.value = want;
+    } else if (!want && entry.models.length) {
+      mSel.value = (entry.models.find((/** @type {any} */ m) => m.loaded) || entry.models[0]).id;
+    }
+    custom.hidden = mSel.value !== '__custom__';
+    status.textContent = entry.error || '';
+    status.classList.toggle('warn-text', !!entry.error);
+    if (entry.error) {
+      const retry = document.createElement('button');
+      retry.className = 'link-btn';
+      retry.type = 'button';
+      retry.textContent = 'Try again';
+      retry.addEventListener('click', () => {
+        obModels.delete(pid);
+        loadSlotModels(el, el.dataset.want || '');
+        // Other slots showing this provider wait for the same answer.
+        for (const name of ['act', 'plan', 'fallback']) {
+          const other = slotEl(name);
+          const ps = /** @type {HTMLSelectElement | null} */ (other.querySelector('.ob-profile'));
+          if (other !== el && ps && ps.value === pid) renderSlotModels(other);
+        }
+      });
+      status.append(' ', retry);
+    }
+  }
+
+  /** @param {HTMLElement} el */
+  function slotValue(el) {
+    const pid = /** @type {HTMLSelectElement} */ (el.querySelector('.ob-profile')).value;
+    const mSel = /** @type {HTMLSelectElement} */ (el.querySelector('.ob-model'));
+    const model = mSel.value === '__custom__' ? /** @type {HTMLInputElement} */ (el.querySelector('.ob-model-name')).value.trim() : mSel.value;
+    return pid && model ? { profileId: pid, model } : undefined;
+  }
+
+  function captureDraft() {
+    return {
+      act: slotValue(slotEl('act')),
+      plan: slotValue(slotEl('plan')),
+      fallback: slotValue(slotEl('fallback')),
+      separatePlan: ui.obSeparatePlan.checked,
+      fallbackEnabled: ui.obFallback.checked,
+      fallbackAfter: Number(ui.obFallbackAfter.value) || 3,
+    };
+  }
+
+  function prepareModelsStep() {
+    const setup = obDraft || state.modelSetup || {};
+    for (const name of ['act', 'plan', 'fallback']) {
+      const el = slotEl(name);
+      ensureSlotControls(el);
+      const slot = /** @type {any} */ (setup)[name] || (name !== 'act' ? setup.act : undefined);
+      fillProfileOptions(/** @type {HTMLSelectElement} */ (el.querySelector('.ob-profile')), slot ? slot.profileId : state.activeProfileId);
+      loadSlotModels(el, slot ? slot.model : '');
+    }
+    ui.obSeparatePlan.checked = !!setup.separatePlan;
+    ui.obFallback.checked = !!setup.fallbackEnabled;
+    ui.obFallbackAfter.value = String(setup.fallbackAfter || 3);
+    slotEl('plan').hidden = !ui.obSeparatePlan.checked;
+    slotEl('fallback').hidden = !ui.obFallback.checked;
+    ui.obModelsStatus.hidden = true;
+  }
+
+  ui.obStart.addEventListener('click', () => goStep('provider'));
+  ui.obSkip.addEventListener('click', () => {
+    post({ type: 'onboardingDone' });
+    hideOnboarding();
+  });
+  ui.obPreset.addEventListener('change', () => {
+    // Another provider type means a new connection, not a change to the saved one.
+    obProfileId = '';
+    ui.obSaved.value = '';
+    applyObPreset(true);
+    updateObKeyHint();
+  });
+  ui.obKeyLink.addEventListener('click', () => {
+    const x = presetById(ui.obPreset.value);
+    if (x && x.keyUrl) post({ type: 'openLink', url: x.keyUrl });
+  });
+  ui.obTest.addEventListener('click', () => {
+    post({ type: 'testConnection', profile: obProfileForm(), apiKey: ui.obKey.value.trim() || undefined });
+    showStatus(ui.obStatus, true, 'Testing the connection…');
+  });
+  ui.obSaveProvider.addEventListener('click', () => {
+    obWaitingForSave = true;
+    post({ type: 'saveProfile', profile: obProfileForm(), apiKey: ui.obKey.value.trim() || undefined });
+    showStatus(ui.obStatus, true, 'Saving…');
+  });
+  ui.obUseExisting.addEventListener('click', () => goStep('models'));
+  ui.obBack1.addEventListener('click', () => goStep(obDraft ? 'models' : 'welcome'));
+  ui.obBack2.addEventListener('click', () => goStep('provider'));
+  ui.obSeparatePlan.addEventListener('change', () => (slotEl('plan').hidden = !ui.obSeparatePlan.checked));
+  ui.obFallback.addEventListener('change', () => (slotEl('fallback').hidden = !ui.obFallback.checked));
+  ui.obAddProvider.addEventListener('click', () => {
+    obDraft = captureDraft();
+    obProfileId = '';
+    ui.obUrl.value = '';
+    ui.obPreset.value = 'openai';
+    goStep('provider');
+  });
+  ui.obFinish.addEventListener('click', () => {
+    const draft = captureDraft();
+    const error = !draft.act
+      ? 'Choose a provider and a model for Act mode.'
+      : draft.separatePlan && !draft.plan
+        ? 'Choose a model for Plan mode, or untick "Use a different model for Plan mode".'
+        : draft.fallbackEnabled && !draft.fallback
+          ? 'Choose a fallback model, or untick the fallback option.'
+          : '';
+    if (error) return showStatus(ui.obModelsStatus, false, error);
+    post({
+      type: 'saveModelSetup',
+      setup: {
+        ...draft,
+        plan: draft.separatePlan ? draft.plan : undefined,
+        fallback: draft.fallbackEnabled ? draft.fallback : undefined,
+      },
+    });
+    showStatus(ui.obModelsStatus, true, 'Saving…');
+  });
+  ui.obClose.addEventListener('click', hideOnboarding);
+
+  // Step 3: saving chats
+  function prepareChatsStep() {
+    ui.obChatStatus.hidden = true;
+    post({ type: 'getSaveDefaults' });
+  }
+
+  /** @param {any} msg */
+  function fillChatsStep(msg) {
+    ui.obChatFolder.value = msg.folder;
+    ui.obChatName.value = msg.fileNameTemplate;
+    ui.obChatFormat.value = msg.format;
+    ui.obChatAuto.checked = msg.autoSave;
+    chatWorkspaceName = msg.workspaceName || '';
+    updateChatPreview();
+    if (state) {
+      ui.obPrompt.value = state.settings.systemPrompt || '';
+      ui.obPromptMode.value = state.settings.systemPromptMode || 'add';
+    }
+  }
+
+  /** Mirrors suggestFileBase in chatExport.ts for the example under the pattern. */
+  function updateChatPreview() {
+    const d = new Date();
+    const p2 = (/** @type {number} */ n) => String(n).padStart(2, '0');
+    const slug = (/** @type {string} */ s, /** @type {number} */ words) =>
+      s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').split('-').filter(Boolean).slice(0, words).join('-');
+    /** @type {Record<string, string>} */
+    const values = {
+      date: `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`,
+      time: `${p2(d.getHours())}${p2(d.getMinutes())}`,
+      title: 'fix-the-login-bug',
+      workspace: slug(chatWorkspaceName || 'my-project', 4),
+    };
+    const name =
+      (ui.obChatName.value.trim() || 'chat-{date}-{time}-{title}')
+        .replace(/\{(date|time|title|workspace)\}/gi, (/** @type {string} */ _m, /** @type {string} */ k) => values[k.toLowerCase()])
+        .replace(/[<>:"/\\|?*]/g, '-')
+        .replace(/([-_ .])[-_ .]+/g, '$1')
+        .replace(/^[-_ .]+|[-_ .]+$/g, '') || 'chat';
+    ui.obChatPreview.textContent = name + (ui.obChatFormat.value === 'json' ? '.json' : '.md');
+  }
+
+  ui.obChatName.addEventListener('input', updateChatPreview);
+  ui.obChatFormat.addEventListener('change', updateChatPreview);
+  ui.obChatBrowse.addEventListener('click', () => post({ type: 'pickSaveFolder', current: ui.obChatFolder.value }));
+  ui.obBack3.addEventListener('click', () => goStep('models'));
+  ui.obChatSkip.addEventListener('click', () => goStep('done'));
+  ui.obChatSave.addEventListener('click', () => {
+    if (ui.obPromptMode.value === 'replace' && !ui.obPrompt.value.trim()) {
+      showStatus(ui.obChatStatus, false, 'Enter a system prompt, or choose "Add to the agent\'s built-in instructions".');
+      return;
+    }
+    saveSystemPrompt(ui.obPrompt.value, ui.obPromptMode.value);
+    // VS Code's own password boxes ask for the passphrase (it never passes through this view).
+    if (ui.obEncrypt.checked && !(state && state.historyLock && state.historyLock.enabled)) encryption('setup');
+    post({
+      type: 'saveChatSetup',
+      folder: ui.obChatFolder.value,
+      fileNameTemplate: ui.obChatName.value,
+      format: ui.obChatFormat.value,
+      autoSave: ui.obChatAuto.checked,
+    });
+    showStatus(ui.obChatStatus, true, 'Saving…');
+  });
+  ui.openModels.addEventListener('click', () => showOnboarding('models'));
+  ui.trustBtn.addEventListener('click', () => post({ type: 'trustFolder' }));
+  ui.bannerTrust.addEventListener('click', () => post({ type: 'trustFolder' }));
+  ui.restrictedBtn.addEventListener('click', () => post({ type: 'continueRestricted' }));
+  ui.showRules.addEventListener('click', () => {
+    closeSettings();
+    post({ type: 'send', text: '/rules' });
+  });
+  ui.openWizard.addEventListener('click', () => showOnboarding('welcome'));
+
+  // ---------- Image attachments ----------
+
+  /** @param {string} src @returns {Promise<HTMLImageElement>} */
+  function loadImage(src) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error('Could not read the image.'));
+      img.src = src;
+    });
+  }
+
+  /** @param {HTMLImageElement} img @param {number} maxSide @param {string} type @param {number} [quality] */
+  function scaleImage(img, maxSide, type, quality) {
+    const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.max(1, Math.round(img.naturalWidth * scale));
+    const h = Math.max(1, Math.round(img.naturalHeight * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = /** @type {CanvasRenderingContext2D} */ (canvas.getContext('2d'));
+    if (type === 'image/jpeg') {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+    }
+    ctx.drawImage(img, 0, 0, w, h);
+    return canvas.toDataURL(type, quality);
+  }
+
+  /** Downscales large images (vision models resize anyway) and makes a thumbnail. @param {string} name @param {string} dataUrl */
+  async function addImage(name, dataUrl) {
+    if (attachments.length >= MAX_IMAGES) {
+      showAttachWarning('You can attach up to ' + MAX_IMAGES + ' images per message.');
+      return;
+    }
+    try {
+      const img = await loadImage(dataUrl);
+      const tooBig = Math.max(img.naturalWidth, img.naturalHeight) > MAX_IMAGE_SIDE;
+      const keepOriginal = !tooBig && /^data:image\/(png|jpeg);/.test(dataUrl) && dataUrl.length < 4_000_000;
+      const isJpeg = /^data:image\/jpeg;/.test(dataUrl);
+      const full = keepOriginal ? dataUrl : scaleImage(img, MAX_IMAGE_SIDE, isJpeg ? 'image/jpeg' : 'image/png', 0.9);
+      const thumb = scaleImage(img, 160, 'image/jpeg', 0.75);
+      attachments.push({ name: name || 'image.png', dataUrl: full, thumb });
+      renderAttachments();
+    } catch (e) {
+      showAttachWarning((name || 'Image') + ': ' + (e instanceof Error ? e.message : String(e)));
+    }
+  }
+
+  /** @param {File} file */
+  function addImageFile(file) {
+    if (!/^image\//.test(file.type)) return;
+    const reader = new FileReader();
+    reader.onload = () => void addImage(file.name || 'pasted-image.png', String(reader.result));
+    reader.readAsDataURL(file);
+  }
+
+  /** @param {string} text */
+  function showAttachWarning(text) {
+    ui.attachWarn.textContent = text;
+    ui.attachWarn.hidden = false;
+  }
+
+  function renderAttachments() {
+    ui.attachments.innerHTML = '';
+    attachments.forEach((a, i) => {
+      const wrap = document.createElement('div');
+      wrap.className = 'thumb';
+      const img = document.createElement('img');
+      img.src = a.thumb;
+      img.alt = a.name;
+      img.title = a.name;
+      const remove = document.createElement('button');
+      remove.className = 'thumb-remove';
+      remove.title = 'Remove';
+      remove.textContent = '×';
+      remove.addEventListener('click', () => {
+        attachments.splice(i, 1);
+        renderAttachments();
+      });
+      wrap.append(img, remove);
+      ui.attachments.appendChild(wrap);
+    });
+    ui.attachments.hidden = attachments.length === 0;
+    updateVisionWarning();
+  }
+
+  function updateVisionWarning() {
+    const profile = activeProfile();
+    const model = state && profile && state.models.find((/** @type {any} */ m) => m.id === profile.model);
+    if (attachments.length && model && model.vision === false) {
+      showAttachWarning('LM Studio reports that the selected model does not support images. Load a vision model to use them.');
+    } else {
+      ui.attachWarn.hidden = true;
+    }
+  }
+
+  ui.attachBtn.addEventListener('click', () => post({ type: 'pickImages' }));
+  ui.input.addEventListener('paste', (/** @type {ClipboardEvent} */ e) => {
+    const files = [...(e.clipboardData ? e.clipboardData.items : [])]
+      .filter((it) => it.kind === 'file' && it.type.startsWith('image/'))
+      .map((it) => it.getAsFile())
+      .filter(Boolean);
+    if (!files.length) return;
+    e.preventDefault();
+    files.forEach((f) => addImageFile(/** @type {File} */ (f)));
+  });
+  ui.composer.addEventListener('dragover', (/** @type {DragEvent} */ e) => {
+    if (e.dataTransfer && [...e.dataTransfer.items].some((it) => it.kind === 'file')) {
+      e.preventDefault();
+      ui.composer.classList.add('dragging');
+    }
+  });
+  ui.composer.addEventListener('dragleave', () => ui.composer.classList.remove('dragging'));
+  ui.composer.addEventListener('drop', (/** @type {DragEvent} */ e) => {
+    ui.composer.classList.remove('dragging');
+    const files = e.dataTransfer ? [...e.dataTransfer.files].filter((f) => f.type.startsWith('image/')) : [];
+    if (!files.length) return;
+    e.preventDefault();
+    files.forEach(addImageFile);
+  });
+
+  // ---------- Slash command menu ----------
+
+  function hideSlashMenu() {
+    ui.slashMenu.hidden = true;
+    slashMatches = [];
+  }
+
+  function updateSlashMenu() {
+    const m = /^\/([\w-]*)$/.exec(ui.input.value);
+    if (!m || !state || !state.commands) return hideSlashMenu();
+    const query = m[1].toLowerCase();
+    slashMatches = state.commands.filter((/** @type {any} */ c) => c.name.startsWith(query));
+    if (!slashMatches.length) return hideSlashMenu();
+    slashIndex = Math.min(slashIndex, slashMatches.length - 1);
+    ui.slashMenu.innerHTML = '';
+    slashMatches.forEach((c, i) => {
+      const row = document.createElement('div');
+      row.className = 'slash-item' + (i === slashIndex ? ' active' : '');
+      row.setAttribute('role', 'option');
+      const name = document.createElement('span');
+      name.className = 'slash-name';
+      name.textContent = '/' + c.name;
+      const args = document.createElement('span');
+      args.className = 'slash-args';
+      args.textContent = c.args ? ' ' + c.args : '';
+      const desc = document.createElement('div');
+      desc.className = 'slash-desc';
+      desc.textContent = c.description;
+      row.append(name, args, desc);
+      row.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        acceptSlash(i);
+      });
+      ui.slashMenu.appendChild(row);
+    });
+    ui.slashMenu.hidden = false;
+  }
+
+  /** @param {number} i */
+  function acceptSlash(i) {
+    const c = slashMatches[i];
+    if (!c) return;
+    ui.input.value = '/' + c.name + (c.args ? ' ' : '');
+    ui.input.focus();
+    slashIndex = 0;
+    updateSlashMenu();
+  }
+
+  /** Handles keys while the menu is open. Returns true if the key was used. @param {KeyboardEvent} e */
+  function slashMenuKey(e) {
+    if (ui.slashMenu.hidden || !slashMatches.length) return false;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      slashIndex = (slashIndex + (e.key === 'ArrowDown' ? 1 : -1) + slashMatches.length) % slashMatches.length;
+      updateSlashMenu();
+      return true;
+    }
+    if (e.key === 'Escape') {
+      hideSlashMenu();
+      return true;
+    }
+    if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+      // Enter on a complete command without arguments sends it.
+      const exact = slashMatches[slashIndex] && ui.input.value === '/' + slashMatches[slashIndex].name;
+      if (e.key === 'Enter' && exact) {
+        hideSlashMenu();
+        return false;
+      }
+      acceptSlash(slashIndex);
+      return true;
+    }
+    return false;
+  }
+
+  function autoResize() {
+    ui.input.style.height = 'auto';
+    ui.input.style.height = Math.min(ui.input.scrollHeight, 240) + 'px';
+  }
+
+  function send() {
+    const text = ui.input.value.trim();
+    // While the agent works the message is queued by the extension and runs afterwards.
+    if (!text && !attachments.length) return;
+    post({ type: 'send', text, images: attachments });
+    ui.input.value = '';
+    attachments = [];
+    renderAttachments();
+    hideSlashMenu();
+    vscode.setState({ draft: '' });
+    autoResize();
+  }
+
+  ui.input.addEventListener('keydown', (/** @type {KeyboardEvent} */ e) => {
+    if (e.isComposing) return;
+    if (slashMenuKey(e)) {
+      e.preventDefault();
+      return;
+    }
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      send();
+    }
+  });
+  ui.input.addEventListener('input', () => {
+    vscode.setState({ draft: ui.input.value });
+    autoResize();
+    updateSlashMenu();
+  });
+  ui.input.addEventListener('blur', () => setTimeout(hideSlashMenu, 150));
+  ui.saveBtn.addEventListener('click', () => (ui.savePanel.hidden ? openSave() : closeSave()));
+  ui.closeSave.addEventListener('click', closeSave);
+  ui.svFolder.addEventListener('input', () => (saveFolderEdited = true));
+  ui.svBrowse.addEventListener('click', () => post({ type: 'pickSaveFolder', current: ui.svFolder.value }));
+  ui.svFormat.addEventListener('change', updateNamePlaceholder);
+  ui.svSave.addEventListener('click', saveNow);
+  ui.svName.addEventListener('keydown', (/** @type {KeyboardEvent} */ e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      saveNow();
+    }
+  });
+  ui.svAuto.addEventListener('change', () =>
+    post({ type: 'setAutoSave', enabled: ui.svAuto.checked, folder: ui.svFolder.value, format: ui.svFormat.value }),
+  );
+  ui.svOpen.addEventListener('click', () => {
+    if (lastSavedPath) post({ type: 'openPath', path: lastSavedPath });
+  });
+  ui.sendBtn.addEventListener('click', send);
+  ui.stopBtn.addEventListener('click', () => post({ type: 'cancel' }));
+  ui.newTaskBtn.addEventListener('click', () => post({ type: 'newTask' }));
+
+  // ---------- Copying selected text ----------
+  // VS Code catches Ctrl+C in webviews and copies on the view's behalf, which does not reliably copy a
+  // selection made in this view. The view copies the selection itself and hands it to the extension,
+  // which puts it on the clipboard.
+
+  /** Selected text: in a text box, or anywhere in the view. */
+  function selectedText() {
+    const el = /** @type {any} */ (document.activeElement);
+    if (el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT')) {
+      if (el.type === 'password') return '';
+      const start = el.selectionStart;
+      const end = el.selectionEnd;
+      return typeof start === 'number' && typeof end === 'number' && end > start ? String(el.value).slice(start, end) : '';
+    }
+    const sel = window.getSelection();
+    return sel && !sel.isCollapsed ? sel.toString() : '';
+  }
+
+  /**
+   * Plain text for the clipboard: no-break spaces become spaces, and a single line loses its trailing line
+   * break, so a command pasted into a terminal waits for Enter instead of running at once.
+   * @param {string} text
+   */
+  function clipboardText(text) {
+    const t = text.replace(/\u00a0/g, ' ');
+    const body = t.replace(/\r?\n+$/, '');
+    return body.includes('\n') ? t : body;
+  }
+
+  window.addEventListener(
+    'keydown',
+    (/** @type {KeyboardEvent} */ e) => {
+      const key = e.key.toLowerCase();
+      const isCopy = ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && key === 'c') || (e.ctrlKey && key === 'insert');
+      if (!isCopy) return;
+      const text = selectedText();
+      if (!text) return; // nothing selected: leave the key to VS Code
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      post({ type: 'copy', text: clipboardText(text) });
+    },
+    true,
+  );
+
+  // Copy from the right-click menu: the same clean-up.
+  document.addEventListener('copy', (/** @type {ClipboardEvent} */ e) => {
+    const el = document.activeElement;
+    if (!e.clipboardData || (el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT'))) return;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed) return;
+    e.clipboardData.setData('text/plain', clipboardText(sel.toString()));
+    e.preventDefault();
+  });
+
+  // ---------- Queued messages ----------
+
+  function renderQueued() {
+    const queue = (state && state.queue) || [];
+    ui.queueBox.hidden = !queue.length;
+    ui.queueList.innerHTML = '';
+    if (!queue.length) return;
+    ui.queueTitle.textContent = state.queuePaused
+      ? `${queue.length} queued, paused`
+      : `${queue.length} queued: ${queue.length === 1 ? 'runs' : 'run'} when the agent is done`;
+    ui.queueResume.hidden = !state.queuePaused || state.busy;
+    for (const q of queue) {
+      const row = document.createElement('div');
+      row.className = 'queued';
+      row.setAttribute('role', 'listitem');
+      const text = document.createElement('span');
+      text.className = 'queued-text';
+      text.textContent = q.text + (q.images ? `  (+${q.images} image${q.images === 1 ? '' : 's'})` : '');
+      text.title = 'Click to edit: moves the message back into the input box';
+      // Back into the input box to change it, images included; it is sent (or queued) again from there.
+      text.addEventListener('click', () => post({ type: 'editQueued', id: q.id }));
+      const remove = document.createElement('button');
+      remove.className = 'icon-btn';
+      remove.title = 'Remove from the queue';
+      remove.setAttribute('aria-label', 'Remove from the queue');
+      remove.textContent = '✕';
+      remove.addEventListener('click', () => post({ type: 'removeQueued', id: q.id }));
+      row.append(text, remove);
+      ui.queueList.append(row);
+    }
+  }
+
+  ui.queueResume.addEventListener('click', () => post({ type: 'resumeQueue' }));
+
+  ui.messages.addEventListener('click', (/** @type {MouseEvent} */ e) => {
+    const target = /** @type {HTMLElement} */ (e.target);
+    const copy = target.closest('.copy-btn');
+    if (copy) {
+      const code = copy.closest('.codeblock')?.querySelector('code');
+      if (code) post({ type: 'copy', text: code.textContent || '' });
+      copy.textContent = 'Copied';
+      setTimeout(() => (copy.textContent = 'Copy'), 1200);
+      return;
+    }
+    const link = target.closest('a');
+    if (link) {
+      e.preventDefault();
+      post({ type: 'openLink', url: link.getAttribute('href') || '' });
+    }
+  });
+
+  window.addEventListener('message', (event) => {
+    const msg = event.data;
+    switch (msg.type) {
+      case 'init':
+        state = msg.state;
+        resetItems(msg.items);
+        renderState(); // shows the trust screen or, after it, the setup wizard
+        break;
+      case 'openOnboarding':
+        showOnboarding(msg.step);
+        break;
+      case 'modelList':
+        obModels.set(msg.profileId, { models: msg.models, error: msg.error });
+        for (const name of ['act', 'plan', 'fallback']) {
+          const el = slotEl(name);
+          const pSel = /** @type {HTMLSelectElement | null} */ (el.querySelector('.ob-profile'));
+          if (pSel && pSel.value === msg.profileId) renderSlotModels(el);
+        }
+        break;
+      case 'setupResult':
+        if (!msg.ok) {
+          showStatus(ui.obModelsStatus, false, msg.message);
+        } else {
+          // The models are saved, so setup counts as done even if the last step is skipped.
+          post({ type: 'onboardingDone' });
+          obDraft = null;
+          goStep('chats');
+        }
+        break;
+      case 'chatSetupResult':
+        if (msg.ok) goStep('done');
+        else showStatus(ui.obChatStatus, false, msg.message);
+        break;
+      case 'history':
+        historyEntries = msg.entries || [];
+        historyEnabled = msg.enabled !== false;
+        historyLocked = !!msg.locked;
+        renderHistory();
+        break;
+      case 'openHistory':
+        openHistory();
+        break;
+      case 'icon':
+        renderIcon(msg.icon);
+        break;
+      case 'restoreDraft': {
+        // A message given back (edited from the queue, or not accepted): text and images return to the input.
+        const typed = ui.input.value.trim();
+        ui.input.value = typed ? msg.text + '\n' + ui.input.value : msg.text;
+        for (const img of msg.images || []) {
+          if (attachments.length < MAX_IMAGES) attachments.push({ name: img.name, dataUrl: img.dataUrl, thumb: img.thumb });
+        }
+        renderAttachments();
+        autoResize();
+        ui.input.focus();
+        break;
+      }
+      case 'state':
+        state = msg.state;
+        renderState();
+        break;
+      case 'usage':
+        if (state) {
+          state.usage = msg.usage;
+          renderUsage();
+        }
+        break;
+      case 'item/add':
+        addItem(msg.item);
+        break;
+      case 'item/update':
+        updateItem(msg.id, msg.patch);
+        break;
+      case 'item/append':
+        appendItem(msg.id, msg.field, msg.delta);
+        break;
+      case 'item/remove':
+        removeItem(msg.id);
+        break;
+      case 'items/reset':
+        resetItems(msg.items);
+        if (!ui.savePanel.hidden) post({ type: 'getSaveDefaults' });
+        break;
+      case 'openSave':
+        openSave();
+        break;
+      case 'saveDefaults':
+        if (!ui.onboarding.hidden && obStep === 'chats') fillChatsStep(msg);
+        else applySaveDefaults(msg);
+        break;
+      case 'imagesPicked':
+        for (const f of msg.files) void addImage(f.name, f.dataUrl);
+        break;
+      case 'saveFolderPicked':
+        if (!ui.onboarding.hidden && obStep === 'chats') {
+          ui.obChatFolder.value = msg.folder;
+        } else {
+          ui.svFolder.value = msg.folder;
+          saveFolderEdited = true;
+        }
+        break;
+      case 'saveResult':
+        showSaveStatus(msg.ok, msg.message, msg.path);
+        break;
+      case 'connectionResult':
+        if (!ui.onboarding.hidden) showStatus(obStep === 'models' ? ui.obModelsStatus : ui.obStatus, msg.ok, msg.message);
+        else if (!ui.settingsPanel.hidden) showStatus(ui.pfStatus, msg.ok, msg.message);
+        else if (!msg.ok) showStatus(ui.modelStatus, false, msg.message);
+        break;
+      case 'profileSaved':
+        editingNew = false;
+        formDirty = false;
+        formProfileId = msg.id;
+        copyKeyFrom = '';
+        if (obWaitingForSave) {
+          // A provider saved from the wizard: continue to the model step with it selected for Act
+          // (or keep the earlier choices when it was added as an extra provider).
+          obWaitingForSave = false;
+          obProfileId = msg.id;
+          obModels.delete(msg.id);
+          if (!obDraft) obDraft = { ...(state.modelSetup || {}), act: { profileId: msg.id, model: '' } };
+          goStep('models');
+        }
+        break;
+      case 'openSettings':
+        openSettings();
+        break;
+    }
+  });
+
+  const saved = vscode.getState();
+  if (saved && saved.draft) {
+    ui.input.value = saved.draft;
+    autoResize();
+  }
+  post({ type: 'ready' });
+})();
