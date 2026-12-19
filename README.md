@@ -10,27 +10,23 @@ What it does:
 - Detect each model's context window and compact the conversation before it fills up
 - Make small context windows (around 32K) usable with output offloading, file outlines and summaries
 - Keep a chat history, optionally encrypted with a passphrase
-- Handle images for vision models, slash commands such as `/code-review` and `/fix`, and saving chats as Markdown or JSON
+- Handle images for vision models, slash commands such as /code-review and /fix, and saving chats as Markdown or JSON
 - Store API keys in VS Code's secret storage, never in settings files
 
 ## Install
 
-Download `local-ai-agent-0.6.1.vsix` from the Releases page and install it:
+Download local-ai-agent-0.6.1.vsix from the Releases page and install it:
 
-```bash
-codium --install-extension local-ai-agent-0.6.1.vsix   # or: code --install-extension ...
-```
+    codium --install-extension local-ai-agent-0.6.1.vsix   # or: code --install-extension ...
 
 Then reload every open window with Developer: Reload Window.
 
 To build it yourself:
 
-```bash
-npm install
-npm run package    # writes releases/local-ai-agent-<version>.vsix
-```
+    npm install
+    npm run package    # writes releases/local-ai-agent-VERSION.vsix
 
-Press F5 in this folder to run a development copy, and run `npm test` for the tests.
+Press F5 in this folder to run a development copy, and run npm test for the tests.
 
 ## Getting started
 
@@ -49,7 +45,7 @@ Open the Local AI Agent view in the activity bar and click ⚙.
 | Field | LM Studio | OpenAI-compatible |
 |---|---|---|
 | Server type | LM Studio | OpenAI-compatible |
-| Base URL | `http://localhost:1234/v1` | For example `https://api.openai.com/v1` or `http://localhost:8000/v1` |
+| Base URL | http://localhost:1234/v1 | For example https://api.openai.com/v1 or http://localhost:8000/v1 |
 | API key | Only if you turned on authentication in LM Studio | Your key |
 | Context window | Leave empty to detect it | Leave empty to detect it, or enter the exact value |
 
@@ -61,14 +57,14 @@ In LM Studio, start the server from the Developer tab. Models can be loaded in a
 
 1. On the computer running LM Studio, open the Developer tab, start the server and turn on "Serve on Local Network".
 2. Let LM Studio through that computer's firewall. Windows asks the first time; allow it on private networks.
-3. Use that computer's address as the base URL, for example `http://192.168.1.50:1234/v1`. LM Studio shows the address in the Developer tab. Give the computer a fixed address (a DHCP reservation in your router), or the profile will stop working when the address changes.
+3. Use that computer's address as the base URL, for example http://192.168.1.50:1234/v1. LM Studio shows the address in the Developer tab. Give the computer a fixed address (a DHCP reservation in your router), or the profile will stop working when the address changes.
 4. Keep that computer from going to sleep while you work.
 
 The first LM Studio connection you save replaces the built-in "LM Studio (local)" profile. If you set things up before version 0.4.1, you may still have that profile and can delete it in the connection settings.
 
 ### Connection problems
 
-Network failures are retried automatically. Model lists are requested up to three times if the connection drops, is refused or doesn't answer within 10 seconds, and 502, 503 and 504 responses (LM Studio sends these while it loads a model) are retried as well. A chat request is sent again, up to three times, if the connection drops before the server starts answering. Once a reply is streaming, nothing is resent. If the server can't be reached at all, the model list is fetched again in the background after 10 seconds, 30 seconds, one minute and two minutes. When `localhost` fails, `127.0.0.1` is tried, which gets around a common IPv4/IPv6 problem on Windows.
+Network failures are retried automatically. Model lists are requested up to three times if the connection drops, is refused or doesn't answer within 10 seconds, and 502, 503 and 504 responses (LM Studio sends these while it loads a model) are retried as well. A chat request is sent again, up to three times, if the connection drops before the server starts answering. Once a reply is streaming, nothing is resent. If the server can't be reached at all, the model list is fetched again in the background after 10 seconds, 30 seconds, one minute and two minutes. When localhost fails, 127.0.0.1 is tried, which gets around a common IPv4/IPv6 problem on Windows.
 
 Retries and errors are logged under Output > Local AI Agent. In the setup wizard, a model list that failed to load has a "Try again" link.
 
@@ -78,10 +74,10 @@ Choosing a provider at the top of the connection settings fills in the rest, and
 
 | Provider | Base URL | Notes |
 |---|---|---|
-| OpenAI | `https://api.openai.com/v1` | Needs an OpenAI API key, billed per token and separately from a ChatGPT subscription. Image, audio and other non-chat models are hidden. |
-| DeepSeek | `https://api.deepseek.com` | `deepseek-flash` and `deepseek-v4-pro`, with 1M tokens of context. Reasoning is sent back automatically, which DeepSeek requires when tools are used. |
-| Z.ai GLM (pay as you go) | `https://api.z.ai/api/paas/v4` | GLM-5.x models. Reasoning is sent back. |
-| Z.ai GLM Coding Plan | `https://api.z.ai/api/coding/paas/v4` | For a GLM Coding Plan subscription. |
+| OpenAI | https://api.openai.com/v1 | Needs an OpenAI API key, billed per token and separately from a ChatGPT subscription. Image, audio and other non-chat models are hidden. |
+| DeepSeek | https://api.deepseek.com | deepseek-flash and deepseek-v4-pro, with 1M tokens of context. Reasoning is sent back automatically, which DeepSeek requires when tools are used. |
+| Z.ai GLM (pay as you go) | https://api.z.ai/api/paas/v4 | GLM-5.x models. Reasoning is sent back. |
+| Z.ai GLM Coding Plan | https://api.z.ai/api/coding/paas/v4 | For a GLM Coding Plan subscription. |
 
 These providers don't report context sizes, so the extension assumes one: 1M for DeepSeek and 128K for the others. If the server rejects a request as too long, the real limit is taken from the error message. You can also enter an exact context window in the profile, or a lower one to keep each request cheaper. If a model is missing from the list, choose "Enter a model name…" in the model dropdown.
 
@@ -89,7 +85,7 @@ Claude Pro and Max subscriptions can't be used here, because Anthropic doesn't a
 
 ## Modes
 
-Switch modes with the selector under the input box, or type `/plan` or `/act`, optionally followed by a message.
+Switch modes with the selector under the input box, or type /plan or /act, optionally followed by a message.
 
 | Mode | What the model can do | Model used |
 |---|---|---|
@@ -105,11 +101,11 @@ In Act mode, each tool result is checked for mistakes: invalid tool calls, edits
 
 ### Windows PATH guard
 
-A badly written command can permanently break the Windows PATH. The classic example is `setx PATH "%PATH%;..."`, which cuts the value off at 1024 characters and copies the system PATH into the user PATH. To guard against this:
+A badly written command can permanently break the Windows PATH. The classic example is setx PATH "%PATH%;...", which cuts the value off at 1024 characters and copies the system PATH into the user PATH. To guard against this:
 
-- Commands that permanently change PATH or other environment variables (`setx`, registry edits, `SetEnvironmentVariable`) always ask for approval, even with auto-approve on. Changing `$env:PATH` or `set PATH=` for a single command is fine.
-- The user and system PATH are read from the registry before and after each command. New entries are simply reported. Damage, such as a literal `%PATH%`, a cut-off value, entries copied from the other PATH or entries removed, is undone automatically and the fallback model takes over. Both values are written to the output channel.
-- `localAgent.windowsPathGuard` can be `restore` (the default), `warn` or `off`. Restoring the system PATH needs administrator rights. If that fails, you're told, and the old value is in the output channel.
+- Commands that permanently change PATH or other environment variables (setx, registry edits, SetEnvironmentVariable) always ask for approval, even with auto-approve on. Changing $env:PATH or set PATH= for a single command is fine.
+- The user and system PATH are read from the registry before and after each command. New entries are simply reported. Damage, such as a literal %PATH%, a cut-off value, entries copied from the other PATH or entries removed, is undone automatically and the fallback model takes over. Both values are written to the output channel.
+- localAgent.windowsPathGuard can be restore (the default), warn or off. Restoring the system PATH needs administrator rights. If that fails, you're told, and the old value is in the output channel.
 
 ## Context management
 
@@ -120,7 +116,7 @@ The extension uses the first of these that's available:
 1. The context window you set in the profile.
 2. For LM Studio, the context length the model is currently loaded with. This is checked again with every message, so a model you reload with a different setting is picked up.
 3. A limit learned from an error, when the server rejected a prompt as too long and said what its limit is.
-4. Context information in the server's model list, or llama.cpp's `/props`.
+4. Context information in the server's model list, or llama.cpp's /props.
 5. The model's maximum context. For LM Studio models that aren't loaded yet, the smaller of that and the default is used, because LM Studio usually loads models with less than their maximum.
 6. The default context window setting (8192).
 
@@ -136,24 +132,24 @@ Token counts are based on the prompt size the server reports, plus an estimate f
 
 The most recent messages are always kept as they are. The summary goes into the first kept message rather than the system prompt, so the system prompt and tool definitions stay the same for the whole session and remain cached on the server.
 
-If the server still says the prompt is too long, the agent learns the real limit, compacts further and tries again. You can compact at any time with the Compact link, or with `/compact` followed by what the summary should focus on.
+If the server still says the prompt is too long, the agent learns the real limit, compacts further and tries again. You can compact at any time with the Compact link, or with /compact followed by what the summary should focus on.
 
 ### Small context windows
 
-With a 32K window, file contents and command output fill most of the space. These extra measures switch on automatically for windows of 48K tokens or less (`localAgent.smallContextMode`: `auto`, `on` or `off`):
+With a 32K window, file contents and command output fill most of the space. These extra measures switch on automatically for windows of 48K tokens or less (localAgent.smallContextMode: auto, on or off):
 
-- Long command, search and listing output is replaced by a short excerpt with line numbers: the first and last lines, plus any line that looks like an error. The full output is kept aside, and the model can read parts of it with `read_output`. The chat still shows all of it.
-- Reading a large file returns an outline of its functions and classes with line numbers, and the model then reads only the parts it needs. `find_symbol` finds definitions through VS Code's symbol search.
+- Long command, search and listing output is replaced by a short excerpt with line numbers: the first and last lines, plus any line that looks like an error. The full output is kept aside, and the model can read parts of it with read_output. The chat still shows all of it.
+- Reading a large file returns an outline of its functions and classes with line numbers, and the model then reads only the parts it needs. find_symbol finds definitions through VS Code's symbol search.
 - When compacting, all but the three most recent tool results are replaced by a one-line note. A 2025 JetBrains study of coding agents found this about as effective as summaries, at a lower cost.
-- Messages removed by a summary are archived, and the model can search them with `recall`.
+- Messages removed by a summary are archived, and the model can search them with recall.
 - The plan from Plan mode is kept word for word through every compaction.
 - Tool output and tool descriptions are kept shorter.
 
 ### Session notes
 
-The model keeps notes on the task with `update_task_notes`: the goal, the plan and how far along it is, important facts and the files it changed. They're saved to `.local-agent/session-notes.md` in the workspace (`localAgent.sessionNotesFile`; leave it empty to keep them in memory only). After each compaction the notes are put back in front of the model, and a new task starts with the notes from the previous one, so work can carry on across tasks and restarts.
+The model keeps notes on the task with update_task_notes: the goal, the plan and how far along it is, important facts and the files it changed. They're saved to .local-agent/session-notes.md in the workspace (localAgent.sessionNotesFile; leave it empty to keep them in memory only). After each compaction the notes are put back in front of the model, and a new task starts with the notes from the previous one, so work can carry on across tasks and restarts.
 
-You can read or edit the file at any time, and `/notes` opens it. The agent only uses notes it wrote itself or that you approved. If the file was changed outside the agent, for example because it came with a cloned repository, a notice asks you to check it first. In untrusted folders the notes stay in memory.
+You can read or edit the file at any time, and /notes opens it. The agent only uses notes it wrote itself or that you approved. If the file was changed outside the agent, for example because it came with a cloned repository, a notice asks you to check it first. In untrusted folders the notes stay in memory.
 
 ## Rules and skills
 
@@ -161,32 +157,32 @@ Rules are instructions added to every request. They're read from:
 
 | Location | Applies to |
 |---|---|
-| `~/.local-agent/rules/*.md` | All your projects |
-| `AGENTS.md` in the project root | This project, in trusted folders |
-| A `.clinerules` file or `.clinerules/*.md` | This project, in trusted folders (existing Cline rules work as they are) |
-| `.local-agent/rules/*.md` | This project, in trusted folders |
+| ~/.local-agent/rules/\*.md | All your projects |
+| AGENTS.md in the project root | This project, in trusted folders |
+| A .clinerules file or .clinerules/\*.md | This project, in trusted folders (existing Cline rules work as they are) |
+| .local-agent/rules/\*.md | This project, in trusted folders |
 
 Rules can take up to about 12% of the context window (8% for small windows) and are cut off with a warning beyond that. The settings panel shows how many tokens they use.
 
-A skill is a folder with a `SKILL.md` file: a name and description in the frontmatter, then the instructions, plus any other files it needs. Only the name and description go into the prompt, and the model loads a skill with `load_skill` when the task calls for it, so unused skills cost almost nothing. Skills are read from `~/.local-agent/skills/<name>/` and, in trusted folders, from `.local-agent/skills/<name>/` and `.claude/skills/<name>/`. A project skill replaces a personal one with the same name.
+A skill is a folder with a SKILL.md file: a name and description in the frontmatter, then the instructions, plus any other files it needs. Only the name and description go into the prompt, and the model loads a skill with load_skill when the task calls for it, so unused skills cost almost nothing. Skills are read from ~/.local-agent/skills/NAME/ and, in trusted folders, from .local-agent/skills/NAME/ and .claude/skills/NAME/. A project skill replaces a personal one with the same name.
 
-Rules and skills are read again before each message, so changes apply right away. `/rules` shows what's loaded, and `localAgent.projectRules` turns project rules off.
+Rules and skills are read again before each message, so changes apply right away. /rules shows what's loaded, and localAgent.projectRules turns project rules off.
 
 ## Workspace trust
 
 The extension follows VS Code's Workspace Trust. In a folder you haven't trusted, the panel first asks whether you trust it. "Trust folder" opens VS Code's trust dialog, and once the folder is trusted, its rules, skills and session notes are loaded. "Continue without trusting" lets you use the agent in restricted mode: nothing is loaded from the folder, session notes stay in memory, and every edit and command needs your approval, even with auto-approve on.
 
-Settings a cloned repository could misuse, such as auto-approve, the command shell, the PATH guard, the session notes location and the diff preview, can only be set in your user settings, so a project's `.vscode/settings.json` can't change them. A project's system prompt and chat folder settings are ignored until you trust the folder.
+Settings a cloned repository could misuse, such as auto-approve, the command shell, the PATH guard, the session notes location and the diff preview, can only be set in your user settings, so a project's .vscode/settings.json can't change them. A project's system prompt and chat folder settings are ignored until you trust the folder.
 
 ## Tools and approvals
 
 | Tool | What it does | Approval |
 |---|---|---|
-| `read_file`, `list_files`, `search_files`, `find_symbol` | Read the workspace (large files as an outline) | Automatic by default |
-| `read_output`, `recall`, `update_task_notes` | Shortened output, the compaction archive and session notes | Not needed |
-| `write_file`, `replace_in_file` | Create, overwrite or edit files | Asks, and shows a diff in the editor |
-| `run_command` | Run a shell command (on Windows: PowerShell 7, then Windows PowerShell, then cmd) | Asks |
-| `fetch_url` | Download a web page as text, or another text file, up to 5 MB | Asks |
+| read_file, list_files, search_files, find_symbol | Read the workspace (large files as an outline) | Automatic by default |
+| read_output, recall, update_task_notes | Shortened output, the compaction archive and session notes | Not needed |
+| write_file, replace_in_file | Create, overwrite or edit files | Asks, and shows a diff in the editor |
+| run_command | Run a shell command (on Windows: PowerShell 7, then Windows PowerShell, then cmd) | Asks |
+| fetch_url | Download a web page as text, or another text file, up to 5 MB | Asks |
 
 Rejecting an action stops the agent. If you add feedback when you reject, the model gets it and carries on. Tool calls that a model writes out as plain text instead of a proper tool call are picked up as well.
 
@@ -202,9 +198,9 @@ The Auto-approve bar above the input box shows what runs without asking. Click i
 | Fetch web content | Downloading web pages |
 | Git push / GitHub | Ask every time (the default), auto-approve or block, independently of Execute commands |
 
-The Git push / GitHub setting covers `git push` and GitHub CLI commands that change something, such as `gh pr create`, `gh release create`, `gh repo delete`, `gh issue comment`, `gh workflow run`, and `gh api` calls that write. Commands are parsed, so a push is caught inside a longer command line (`git commit -m x && git push`), behind wrappers such as `sudo` or `timeout`, through `cmd /c`, `pwsh -Command` or `bash -c`, and when git is called by its full path. Text inside quoted arguments, as in `git commit -m "fix git push"`, isn't mistaken for a command. With Block, the command isn't run and the model is told to leave publishing to you.
+The Git push / GitHub setting covers git push and GitHub CLI commands that change something, such as gh pr create, gh release create, gh repo delete, gh issue comment, gh workflow run, and gh api calls that write. Commands are parsed, so a push is caught inside a longer command line (git commit -m x && git push), behind wrappers such as sudo or timeout, through cmd /c, pwsh -Command or bash -c, and when git is called by its full path. Text inside quoted arguments, as in git commit -m "fix git push", isn't mistaken for a command. With Block, the command isn't run and the model is told to leave publishing to you.
 
-Auto-approve only applies to a plain `git push` or `gh` command with nothing else on the line: no other commands, no `VAR=` prefix or wrapper, no git options that run other programs, and no `$(...)` or similar substitutions. Anything else falls back to the Execute commands setting. When cmd.exe is the command shell, pushes are never auto-approved, because cmd would run a `git.bat` from the current folder instead of git. A push inside a script the agent runs, such as `./deploy.sh`, can't be detected.
+Auto-approve only applies to a plain git push or gh command with nothing else on the line: no other commands, no VAR= prefix or wrapper, no git options that run other programs, and no $(...) or similar substitutions. Anything else falls back to the Execute commands setting. When cmd.exe is the command shell, pushes are never auto-approved, because cmd would run a git.bat from the current folder instead of git. A push inside a script the agent runs, such as ./deploy.sh, can't be detected.
 
 Some things always ask, regardless of these settings: files outside the workspace, commands that change the Windows PATH, web addresses on your computer or local network, and anything in an untrusted folder. For web addresses, the name is checked before you're asked, and what it resolves to is only looked up after you approve, since a lookup already sends the name out. If a page redirects into your network, you're asked again.
 
@@ -217,7 +213,7 @@ Each chat is saved to the history after every reply, together with the folder or
 - "Open workspace" opens the chat's folder, in a new window if this one already has a folder open, and continues the chat there. It's greyed out if the folder no longer exists. To make this work, the extension starts with every window, but it doesn't contact any server until you open its view.
 - Deleting a chat takes two clicks. "Delete all chats…" keeps the chat you have open. If you delete the open chat, it stays on screen and only goes back into the history if you continue it.
 
-The history is kept in the extension's global storage, one file per chat, so several windows can save at the same time without overwriting each other. If two windows continue the same chat, the second one is saved as a separate copy. `localAgent.chatHistory.maxEntries` sets how many chats are kept (300 by default; 0 turns the history off).
+The history is kept in the extension's global storage, one file per chat, so several windows can save at the same time without overwriting each other. If two windows continue the same chat, the second one is saved as a separate copy. localAgent.chatHistory.maxEntries sets how many chats are kept (300 by default; 0 turns the history off).
 
 ### Encrypting the history
 
@@ -234,9 +230,9 @@ Chats you save as files yourself aren't encrypted. Copies written before you tur
 
 ## Saving chats
 
-Click Save, the save icon at the top of the view, or type `/save`. Choose a folder (relative paths are inside the workspace, and `~` is your home folder) and a file name. If you leave the name empty, a generated one such as `chat-2026-12-18-1432-fix-the-parser.md` is used. Markdown gives you a readable transcript, and JSON also includes the exact conversation sent to the model. API keys are never saved.
+Click Save, the save icon at the top of the view, or type /save. Choose a folder (relative paths are inside the workspace, and ~ is your home folder) and a file name. If you leave the name empty, a generated one such as chat-2026-12-18-1432-fix-the-parser.md is used. Markdown gives you a readable transcript, and JSON also includes the exact conversation sent to the model. API keys are never saved.
 
-Generated names follow `localAgent.chatFileNameTemplate`, which defaults to `chat-{date}-{time}-{title}`. You can use `{date}`, `{time}`, `{title}` (the first words of the task) and `{workspace}`.
+Generated names follow localAgent.chatFileNameTemplate, which defaults to chat-{date}-{time}-{title}. You can use {date}, {time}, {title} (the first words of the task) and {workspace}.
 
 With "Automatically save this chat after every reply" turned on, each chat gets its own file, updated after every reply, and New task starts a new file. The folder, format and auto-save choice are remembered.
 
@@ -246,11 +242,11 @@ With "Automatically save this chat after every reply" turned on, each chat gets 
 
 You can keep typing while the agent works. The Send button changes to Queue, and queued messages run in order once the agent is done, slash commands included. Click a queued message to move it back into the input box, images and all, to edit it, or click ✕ to remove it. The queue holds up to 20 messages, and anything beyond that goes back into the input box.
 
-Stop and errors pause the queue, and so does a message that can't run yet, for example when no model is selected. Resume, or sending a new message, picks it up again. New task and opening another chat clear the queue, while a queued `/new` keeps the messages after it for the new chat. While a slash command such as `/code-review` prepares its prompt, the agent counts as busy, so other messages are queued and Stop works.
+Stop and errors pause the queue, and so does a message that can't run yet, for example when no model is selected. Resume, or sending a new message, picks it up again. New task and opening another chat clear the queue, while a queued /new keeps the messages after it for the new chat. While a slash command such as /code-review prepares its prompt, the agent counts as busy, so other messages are queued and Stop works.
 
 ### Copying
 
-Select text in the chat and press Ctrl+C, or use the right-click menu. A single line is copied without a line break at the end, so a command you paste into a terminal waits for Enter. Code blocks have a Copy button, and so do `run_command` cards, whose Details also show the command as plain text.
+Select text in the chat and press Ctrl+C, or use the right-click menu. A single line is copied without a line break at the end, so a command you paste into a terminal waits for Enter. Code blocks have a Copy button, and so do run_command cards, whose Details also show the command as plain text.
 
 ### Images
 
@@ -260,7 +256,7 @@ Click Image, paste with Ctrl+V, or hold Shift while dropping image files onto th
 
 The System prompt section of the settings panel, which also appears in the last step of the setup wizard, holds your own instructions for the model. They're sent with every request, for example "Reply in English. Use TypeScript strict mode. Never commit without asking." You can add them to the agent's built-in instructions, which is usually what you want, or replace the built-in role and guidelines. Environment details, project rules and context notes are included either way, because the tools and compaction rely on them, and Plan mode stays read-only.
 
-The prompt is stored in `localAgent.customInstructions` and `localAgent.customInstructionsMode` in your user settings. If the workspace's `.vscode/settings.json` already sets them, that value is used and changes are saved there, and the panel tells you so. For instructions that only apply to one project, use project rules instead.
+The prompt is stored in localAgent.customInstructions and localAgent.customInstructionsMode in your user settings. If the workspace's .vscode/settings.json already sets them, that value is used and changes are saved there, and the panel tells you so. For instructions that only apply to one project, use project rules instead.
 
 ### Icon
 
@@ -268,23 +264,23 @@ The Icon section of the settings panel lets you pick the robot shown in the acti
 
 ## Slash commands
 
-Type `/` in the input box to see the list.
+Type / in the input box to see the list.
 
 | Command | What it does |
 |---|---|
-| `/code-review [path or focus]` | Reviews your uncommitted changes, or the given file or folder, and lists the findings by severity with file, line and a suggested fix |
-| `/explain [path]` | Explains the selected code, the active file or the given file |
-| `/fix [path]` | Sends the errors and warnings VS Code reports for a file and asks the agent to fix them |
-| `/compact [focus]` | Compacts the context now, optionally focusing the summary on something |
-| `/save [file name]` | Saves the chat |
-| `/plan [message]`, `/act [message]` | Switches to Plan or Act mode, optionally sending a message |
-| `/notes` | Opens the session notes file |
-| `/rules` | Shows and reloads the rules and skills |
-| `/new`, `/mode plan\|act\|chat`, `/settings`, `/help` | Starts a new task, switches mode, opens the settings, lists the commands |
+| /code-review [path or focus] | Reviews your uncommitted changes, or the given file or folder, and lists the findings by severity with file, line and a suggested fix |
+| /explain [path] | Explains the selected code, the active file or the given file |
+| /fix [path] | Sends the errors and warnings VS Code reports for a file and asks the agent to fix them |
+| /compact [focus] | Compacts the context now, optionally focusing the summary on something |
+| /save [file name] | Saves the chat |
+| /plan [message], /act [message] | Switches to Plan or Act mode, optionally sending a message |
+| /notes | Opens the session notes file |
+| /rules | Shows and reloads the rules and skills |
+| /new, /mode plan\|act\|chat, /settings, /help | Starts a new task, switches mode, opens the settings, lists the commands |
 
 ## Settings
 
-All settings are under `localAgent.*` (Settings > Extensions > Local AI Agent). They cover the mode, compaction, the default context window, output tokens, temperature, auto-approve, the diff preview, error checks after edits, the Windows PATH guard, tool step and command limits, the command shell, saving chats, the history size, the system prompt and the icon. The models for Plan, Act and the fallback are stored with your connection profiles and are changed in the setup wizard.
+All settings are under localAgent.\* (Settings > Extensions > Local AI Agent). They cover the mode, compaction, the default context window, output tokens, temperature, auto-approve, the diff preview, error checks after edits, the Windows PATH guard, tool step and command limits, the command shell, saving chats, the history size, the system prompt and the icon. The models for Plan, Act and the fallback are stored with your connection profiles and are changed in the setup wizard.
 
 ## Limitations
 
