@@ -22,12 +22,16 @@ export class DiffPreview implements vscode.TextDocumentContentProvider {
     await vscode.commands.executeCommand('vscode.diff', left, right, title, { preview: true, preserveFocus: true });
 
     return async () => {
-      const tabs = vscode.window.tabGroups.all
-        .flatMap((g) => g.tabs)
-        .filter((t) => t.input instanceof vscode.TabInputTextDiff && t.input.modified.toString() === right.toString());
-      if (tabs.length) await vscode.window.tabGroups.close(tabs, true);
-      this.docs.delete(left.toString());
-      this.docs.delete(right.toString());
+      try {
+        const tabs = vscode.window.tabGroups.all
+          .flatMap((g) => g.tabs)
+          .filter((t) => t.input instanceof vscode.TabInputTextDiff && t.input.modified.toString() === right.toString());
+        if (tabs.length) await vscode.window.tabGroups.close(tabs, true);
+      } finally {
+        // Released even when the tab could not be closed (the file contents can be large).
+        this.docs.delete(left.toString());
+        this.docs.delete(right.toString());
+      }
     };
   }
 }

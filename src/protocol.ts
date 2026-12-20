@@ -77,6 +77,8 @@ export interface UiTool {
   approvalNote?: string;
   /** Shown prominently on the approval card (e.g. a command that changes the persistent PATH). */
   approvalWarning?: string;
+  /** An older card whose output and arguments are shortened here to save memory (the full text is kept). */
+  shortened?: boolean;
 }
 export interface UiNotice {
   id: string;
@@ -305,6 +307,7 @@ export type FromWebview =
   | { type: 'editQueued'; id: string }
   | { type: 'resumeQueue' }
   | { type: 'backup'; action: 'export' | 'import' }
+  | { type: 'showFullOutput'; id: string }
   | { type: 'getPrice'; profileId: string; model: string }
   /** price undefined: remove the typed-in price (the provider's price, or none, applies again). */
   | { type: 'setPrice'; profileId: string; model: string; price?: ModelPrice }

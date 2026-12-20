@@ -1349,3 +1349,9 @@ pre.cmdline {
   font-size: 11px;
   word-break: break-all;
 }
+
+.tool-details .tool-full {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+}

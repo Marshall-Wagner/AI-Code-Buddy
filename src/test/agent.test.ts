@@ -1877,3 +1877,57 @@ test('session notes: a project that has the notes file from before 1.0 keeps usi
   assert.equal((agent as any).notesFilePath(), newFile);
   agent.dispose();
 });
+
+test('long chats: older tool cards are shortened in memory and in the view, while everything saved to disk stays full', async () => {
+  const lines = Array.from({ length: 400 }, (_, i) => `line ${i} of a long file`).join('\n'); // about 9 KB
+  fs.writeFileSync(path.join(workdir, 'big.txt'), lines);
+  mock.settings['aiCodeBuddy.maxToolSteps'] = 0;
+  const historyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-hist-'));
+  const { agent, posted, workspaceState } = await makeAgent(1_000_000, {}, quietPathIO, { historyDir });
+  const read = { tools: [{ name: 'read_file', args: { path: 'big.txt' } }] };
+  script = [...Array.from({ length: 105 }, () => read), { text: 'Done.' }];
+  await agent.send('Read big.txt over and over');
+  await new Promise((r) => setTimeout(r, 30));
+
+  // In memory: the 100 most recent cards are full, the 5 older ones short.
+  const tools = (agent as any).items.filter((i: any) => i.type === 'tool');
+  assert.equal(tools.length, 105);
+  for (const t of tools.slice(0, 5)) {
+    assert.equal(t.shortened, true);
+    assert.ok(t.output.length < 2_600, `short: ${t.output.length}`);
+    assert.match(t.output, /shortened here to save memory: \d+ lines/);
+  }
+  for (const t of tools.slice(5)) assert.ok(!t.shortened && t.output.includes('line 399 of a long file'));
+  // The chat view got the short text too.
+  const oldId = tools[0].id;
+  assert.ok(posted.some((m) => m.type === 'item/update' && m.id === oldId && m.patch.shortened === true && m.patch.output.length < 2_600));
+
+  // On disk everything is full: this workspace's copy, the chat history and a saved chat file.
+  const isFull = (item: any) => item && !item.shortened && item.output.includes('line 399 of a long file') && item.output.includes('line 200 of');
+  const stored = workspaceState.get<any>('aiCodeBuddy.currentTask');
+  assert.ok(isFull(stored.items.find((i: any) => i.id === oldId)), 'workspace copy');
+  const store = agent.historyForBackup()!;
+  const [meta] = await store.list();
+  const data = await store.load<any>(meta.id);
+  assert.ok(isFull(data.items.find((i: any) => i.id === oldId)), 'chat history');
+  await agent.saveChat('chats', 'long', 'markdown');
+  const md = fs.readFileSync(path.join(workdir, 'chats', 'long.md'), 'utf8');
+  assert.equal(md.split('line 200 of a long file').length - 1, 105, 'every tool output is complete in the saved file');
+  assert.doesNotMatch(md, /shortened here to save memory/);
+
+  // "Show full output" opens the whole text.
+  await agent.showFullOutput(oldId);
+  const doc = mock.opened.at(-1) as { content: string };
+  assert.match(doc.content, /line 200 of a long file/);
+
+  // Opening the chat again: short in memory again, still full on disk.
+  await agent.newTask();
+  await agent.openHistoryTask(meta.id);
+  const reopened = (agent as any).items.find((i: any) => i.id === oldId);
+  assert.equal(reopened.shortened, true);
+  const reset = posted.filter((m) => m.type === 'items/reset').at(-1);
+  assert.equal(reset.items.find((i: any) => i.id === oldId).shortened, true, 'the view gets the short version');
+  (agent as any).persist();
+  assert.ok(isFull(workspaceState.get<any>('aiCodeBuddy.currentTask').items.find((i: any) => i.id === oldId)));
+  agent.dispose();
+});

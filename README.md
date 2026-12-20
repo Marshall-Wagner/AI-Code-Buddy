@@ -16,9 +16,9 @@ What it does:
 
 ## Install
 
-Download ai-code-buddy-1.0.0.vsix from the Releases page and install it:
+Download ai-code-buddy-1.0.1.vsix from the Releases page and install it:
 
-    codium --install-extension ai-code-buddy-1.0.0.vsix   # or: code --install-extension ...
+    codium --install-extension ai-code-buddy-1.0.1.vsix   # or: code --install-extension ...
 
 Then reload every open window with Developer: Reload Window.
 
@@ -231,6 +231,8 @@ Each chat is saved to the history after every reply, together with the folder or
 - Deleting a chat takes two clicks. "Delete all chats…" keeps the chat you have open. If you delete the open chat, it stays on screen and only goes back into the history if you continue it.
 
 The history is kept in the extension's global storage, one file per chat, so several windows can save at the same time without overwriting each other. If two windows continue the same chat, the second one is saved as a separate copy. aiCodeBuddy.chatHistory.maxEntries sets how many chats are kept (300 by default; 0 turns the history off).
+
+In a long chat, only the 100 most recent tool cards show their full output. Older ones show the first and last lines, and "Show full output" under Details opens the whole text in an editor tab. This keeps memory use down when the agent runs hundreds of steps. The full text is kept, and saved chats and the history contain all of it.
 
 ### Encrypting the history
 

@@ -64,13 +64,17 @@ export const workspace = {
     },
   }),
   findFiles: async () => [] as Uri[],
-  openTextDocument: async (uri: Uri) => {
-    setTimeout(() => documentHooks.onOpen?.(uri.fsPath), 5);
-    return { uri };
+  openTextDocument: async (arg: Uri | { content?: string; language?: string }) => {
+    opened.push(arg);
+    if (arg instanceof Uri) setTimeout(() => documentHooks.onOpen?.(arg.fsPath), 5);
+    return { uri: arg instanceof Uri ? arg : Uri.parse('untitled:doc'), ...(arg instanceof Uri ? {} : arg) };
   },
   applyEdit: async () => true,
   registerTextDocumentContentProvider: () => ({ dispose() {} }),
 };
+
+/** Documents opened with openTextDocument (a Uri, or { content } for an untitled one). */
+export const opened: unknown[] = [];
 
 /** Scripted answers for input boxes and message dialogs (each call takes the next one; empty = dismissed). */
 export const answers = {

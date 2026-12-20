@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { createHash } from 'crypto';
+import { deflateSync, inflateSync } from 'zlib';
 import * as fs from 'fs/promises';
 import { existsSync } from 'fs';
 import * as os from 'os';
@@ -191,6 +192,9 @@ const TASK_KEY = 'aiCodeBuddy.currentTask';
 const MAX_QUEUED = 20;
 const MAX_UI_ITEMS = 400;
 const MAX_UI_OUTPUT = 50_000;
+/** Tool cards that keep their full output; older ones are shortened (see shortenOldToolItems). */
+const FULL_TOOL_OUTPUTS = 100;
+const OLD_TOOL_TEXT_CHARS = 2_000;
 
 /** Real prompt size reported by the server for the last request, used to anchor the estimate. */
 interface LastUsage {
@@ -263,6 +267,8 @@ export class Agent implements vscode.Disposable {
   private compactions = 0;
   private items: UiItem[] = [];
   private readonly itemIndex = new Map<string, UiItem>();
+  /** Full output and arguments of older tool cards, compressed; the cards themselves show a shortened text. */
+  private readonly fullTexts = new Map<string, Buffer>();
   /** When the session's first message was sent (used in generated file names). */
   private sessionStarted?: number;
   /** File this session is auto-saved to. */
@@ -1377,6 +1383,7 @@ export class Agent implements vscode.Disposable {
     this.compactions = 0;
     this.items = [];
     this.itemIndex.clear();
+    this.fullTexts.clear();
     this.pendingAppends.clear();
     this.sessionStarted = undefined;
     this.autoSavePath = undefined; // the next session is auto-saved to a new file
@@ -1648,6 +1655,7 @@ export class Agent implements vscode.Disposable {
           if (kind) this.log.appendLine(`[mistakes] ${model}: ${kind}`);
         }
       }
+      this.shortenOldToolItems();
       this.persist();
       this.postUsage();
       if (signal.aborted) throw new CancelledError();
@@ -2850,8 +2858,8 @@ export class Agent implements vscode.Disposable {
     };
     const content =
       format === 'json'
-        ? renderChatJson(meta, this.items, { history: this.history, summary: this.summary, originalTask: this.originalTask })
-        : renderChatMarkdown(meta, this.items);
+        ? renderChatJson(meta, this.fullItems(), { history: this.history, summary: this.summary, originalTask: this.originalTask })
+        : renderChatMarkdown(meta, this.fullItems());
     await fs.mkdir(path.dirname(target), { recursive: true });
     await fs.writeFile(target, content, 'utf8');
   }
@@ -2883,8 +2891,60 @@ export class Agent implements vscode.Disposable {
     this.post({ type: 'item/update', id, patch: patch as Record<string, unknown> });
   }
 
+  /**
+   * Keeps memory in check in very long chats: only the most recent tool cards keep their full output and
+   * arguments; older ones are shortened to their first and last lines (here, in the chat view and in saved
+   * chats). What the model sees is not affected: its context is managed separately.
+   */
+  private shortenOldToolItems(post = true): void {
+    let recent = 0;
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      const item = this.items[i];
+      if (item.type !== 'tool') continue;
+      if (++recent <= FULL_TOOL_OUTPUTS || item.status === 'running' || item.status === 'approval' || this.fullTexts.has(item.id)) continue;
+      const output = typeof item.output === 'string' ? item.output : '';
+      const args = typeof item.args === 'string' ? item.args : '';
+      if (output.length <= OLD_TOOL_TEXT_CHARS && args.length <= OLD_TOOL_TEXT_CHARS) continue;
+      // The full text stays (compressed): saved chats, the history and "Show full output" use it.
+      this.fullTexts.set(item.id, deflateSync(JSON.stringify({ output, args })));
+      const patch = { output: shortenMiddle(output, OLD_TOOL_TEXT_CHARS), args: shortenMiddle(args, OLD_TOOL_TEXT_CHARS), shortened: true };
+      if (post) this.updateItem(item.id, patch);
+      else Object.assign(item, patch);
+    }
+  }
+
+  /** An item with the full text of a shortened tool card, for saving (the item in memory stays short). */
+  private fullItem(item: UiItem): UiItem {
+    if (item.type !== 'tool') return item;
+    const packed = this.fullTexts.get(item.id);
+    if (!packed) return item;
+    try {
+      const full = JSON.parse(inflateSync(packed).toString('utf8')) as { output: string; args: string };
+      const { shortened: _shortened, ...rest } = item;
+      return { ...rest, output: full.output, args: full.args };
+    } catch {
+      return item;
+    }
+  }
+
+  /** The chat's items with full texts (for saved chats and the history). */
+  private fullItems(items: UiItem[] = this.items): UiItem[] {
+    return this.fullTexts.size ? items.map((i) => this.fullItem(i)) : items;
+  }
+
+  /** Opens the full output of a shortened tool card in an editor tab. */
+  async showFullOutput(id: string): Promise<void> {
+    const item = this.itemIndex.get(id);
+    if (!item || item.type !== 'tool') return;
+    const full = this.fullItem(item) as UiTool;
+    const content = `${full.name} ${full.summary}\n\nArguments:\n${full.args}\n\nOutput:\n${full.output}\n`;
+    const doc = await vscode.workspace.openTextDocument({ content, language: 'plaintext' });
+    await vscode.window.showTextDocument(doc, { preview: true });
+  }
+
   private removeItem(id: string): void {
     this.pendingAppends.delete(id);
+    this.fullTexts.delete(id);
     const i = this.items.findIndex((x) => x.id === id);
     if (i >= 0) this.items.splice(i, 1);
     this.itemIndex.delete(id);
@@ -2953,7 +3013,7 @@ export class Agent implements vscode.Disposable {
       lastUsage: this.lastUsage,
       calibration: this.calibration.toJSON(),
       compactions: this.compactions,
-      items: this.items.slice(-MAX_UI_ITEMS).map(storableItem),
+      items: this.fullItems(this.items.slice(-MAX_UI_ITEMS)).map(storableItem),
       sessionStarted: this.sessionStarted,
       autoSavePath: this.autoSavePath,
       notes: this.notes,
@@ -3007,7 +3067,9 @@ export class Agent implements vscode.Disposable {
       return item;
     });
     this.itemIndex.clear();
+    this.fullTexts.clear();
     for (const it of this.items) this.itemIndex.set(it.id, it);
+    this.shortenOldToolItems(false); // the view gets the items afterwards
     this.completeDanglingToolCalls();
     return true;
   }
@@ -3744,6 +3806,28 @@ function prettyJson(raw: string): string {
 
 function clipText(s: string, max: number): string {
   return s.length > max ? `${s.slice(0, max)}\n…[truncated]` : s;
+}
+
+/**
+ * The first and last lines of a long text, about `max` characters in all, with a note of what was left out.
+ * Used for older tool cards in the chat, so a very long chat does not keep every output in memory (the full
+ * text is kept compressed and saved as before).
+ */
+export function shortenMiddle(s: string, max: number): string {
+  if (s.length <= max) return s;
+  const headLen = Math.floor(max * 0.6);
+  const tailLen = Math.floor(max * 0.3);
+  let head = s.slice(0, headLen);
+  let tail = s.slice(s.length - tailLen);
+  // Cut at line breaks where that keeps most of the text.
+  const headCut = head.lastIndexOf('\n');
+  if (headCut > headLen * 0.5) head = head.slice(0, headCut);
+  const tailCut = tail.indexOf('\n');
+  if (tailCut >= 0 && tailCut < tailLen * 0.5) tail = tail.slice(tailCut + 1);
+  const lines = s.split('\n').length;
+  const short = `${head}\n… [shortened here to save memory: ${lines.toLocaleString('en-US')} lines, ${s.length.toLocaleString('en-US')} characters in all; "Show full output" opens everything] …\n${tail}`;
+  // A fresh copy: V8 keeps the whole original string alive behind slices of it, which would undo the saving.
+  return Buffer.from(short, 'utf8').toString('utf8');
 }
 
 function storableItem(item: UiItem): UiItem {

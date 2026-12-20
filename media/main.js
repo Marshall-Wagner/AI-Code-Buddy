@@ -612,7 +612,8 @@
         '<details class="tool-details"><summary>Details</summary>' +
         '<div class="label cmd-label" hidden>Command</div><pre class="cmdline" hidden></pre>' +
         '<div class="label">Arguments</div><pre class="args"></pre>' +
-        '<div class="label out-label">Output</div><pre class="output"></pre></details>';
+        '<div class="label out-label">Output</div><pre class="output"></pre>' +
+        '<button class="link-btn tool-full" hidden title="Shortened here to save memory. Opens the whole output in an editor tab.">Show full output</button></details>';
       /** @type {HTMLElement} */ (node.querySelector('.tool-copy')).addEventListener('click', (ev) => {
         const button = /** @type {HTMLElement} */ (ev.currentTarget);
         const command = commandOf(entryItem(node));
@@ -621,6 +622,7 @@
         button.textContent = 'Copied';
         setTimeout(() => (button.textContent = 'Copy'), 1200);
       });
+      /** @type {HTMLElement} */ (node.querySelector('.tool-full')).addEventListener('click', () => post({ type: 'showFullOutput', id: item.id }));
       /** @param {boolean} approved */
       const respond = (approved) => {
         const feedback = /** @type {HTMLTextAreaElement} */ (node.querySelector('.feedback')).value;
@@ -667,6 +669,7 @@
     output.textContent = item.output || '';
     output.hidden = !item.output;
     /** @type {HTMLElement} */ (node.querySelector('.out-label')).hidden = !item.output;
+    /** @type {HTMLElement} */ (node.querySelector('.tool-full')).hidden = !item.shortened;
     // Show live command output while it runs.
     if (item.name === 'run_command' && item.status === 'running' && item.output) {
       /** @type {HTMLDetailsElement} */ (node.querySelector('.tool-details')).open = true;
