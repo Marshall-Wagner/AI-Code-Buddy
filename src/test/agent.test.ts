@@ -36,6 +36,10 @@ let inContextRequests: any[] = [];
 let requestOrder: any[] = [];
 let workdir = '';
 let homeDir = '';
+/** Extra fields of the model in /v1/models (e.g. OpenRouter-style pricing). */
+let modelExtra: Record<string, unknown> = {};
+/** Extra fields of every usage report (e.g. a reported cost). */
+let usageExtra: Record<string, unknown> = {};
 
 function estimateUsage(body: any): number {
   return Math.ceil((JSON.stringify(body.messages).length + JSON.stringify(body.tools ?? []).length) / 3.5);
@@ -50,11 +54,11 @@ before(async () => {
         res.writeHead(status, { 'Content-Type': type });
         res.end(typeof body === 'string' ? body : JSON.stringify(body));
       };
-      if (req.url === '/v1/models') return send(200, { object: 'list', data: [{ id: 'test-model', object: 'model' }] });
+      if (req.url === '/v1/models') return send(200, { object: 'list', data: [{ id: 'test-model', object: 'model', ...modelExtra }] });
       if (req.url !== '/v1/chat/completions') return send(404, { error: 'not found' });
       const body = JSON.parse(raw);
       requestOrder.push(body);
-      const usage ={ prompt_tokens: estimateUsage(body), completion_tokens: 10, total_tokens: estimateUsage(body) + 10 };
+      const usage = { prompt_tokens: estimateUsage(body), completion_tokens: 10, total_tokens: estimateUsage(body) + 10, ...usageExtra };
 
       if (String(body.messages[0]?.content).startsWith('You condense the working memory')) {
         summaryRequests.push(body);
@@ -100,6 +104,8 @@ beforeEach(() => {
   inContextRequests = [];
   requestOrder = [];
   requireReasoning = false;
+  modelExtra = {};
+  usageExtra = {};
   workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-test-'));
   mock.workspace.workspaceFolders = [{ uri: mock.Uri.file(workdir) }];
   for (const k of Object.keys(mock.settings)) delete mock.settings[k];
@@ -126,9 +132,16 @@ async function makeAgent(
   contextWindowOverride?: number,
   extra: Record<string, unknown> = {},
   pathGuardIO: any = quietPathIO,
-  opts: { historyDir?: string; workspaceState?: InstanceType<typeof mock.MemoryMemento>; secrets?: InstanceType<typeof mock.MemorySecrets> } = {},
+  opts: {
+    historyDir?: string;
+    workspaceState?: InstanceType<typeof mock.MemoryMemento>;
+    secrets?: InstanceType<typeof mock.MemorySecrets>;
+    globalState?: InstanceType<typeof mock.MemoryMemento>;
+    /** Treat the test server as a paid cloud provider (it runs on this computer). */
+    cloud?: boolean;
+  } = {},
 ) {
-  const globalState = new mock.MemoryMemento();
+  const globalState = opts.globalState ?? new mock.MemoryMemento();
   const workspaceState = opts.workspaceState ?? new mock.MemoryMemento();
   const secrets = opts.secrets ?? new mock.MemorySecrets();
   const profiles = new ProfileStore(globalState as any, secrets as any);
@@ -140,10 +153,16 @@ async function makeAgent(
     pathGuardIO,
     homeDir,
     historyDir: opts.historyDir,
+    isLocalServer: opts.cloud ? () => false : undefined,
   });
   agent.connectView((m) => posted.push(m), () => true);
   await agent.refreshModels();
-  return { agent, profiles, posted, logs, workspaceState };
+  return { agent, profiles, posted, logs, workspaceState, globalState };
+}
+
+/** The last cost shown next to the context meter. */
+function lastCost(posted: any[]): any {
+  return posted.filter((m) => m.type === 'usage' || m.type === 'init' || m.type === 'state').map((m) => (m.type === 'usage' ? m.usage : m.state.usage)).at(-1).cost;
 }
 
 function notices(posted: any[]): string[] {
@@ -591,7 +610,7 @@ test('settings are saved where their value comes from: a workspace system prompt
   assert.equal(systemPromptSource(), 'user');
 });
 
-test('messages sent while the agent works are queued and run in order; Stop pauses the queue, New task clears it', async () => {
+test('messages sent while the agent works reach it after the current step; slash commands wait; Stop pauses the queue, New task clears it', async () => {
   mock.settings['localAgent.autoApprove.fileEdits'] = false;
   const { agent, posted } = await makeAgent();
   const lastState = () => posted.filter((m) => m.type === 'state').at(-1).state;
@@ -602,20 +621,28 @@ test('messages sent while the agent works are queued and run in order; Stop paus
   const userTexts = () => chatRequests.map((r) => r.messages.filter((m: any) => m.role === 'user').at(-1)?.content);
 
   // The first message waits for an approval, so the agent stays busy.
-  script = [{ tools: [{ name: 'write_file', args: { path: 'a.txt', content: 'x' } }] }, { text: 'Wrote it.' }, { text: 'Second done.' }, { text: 'Third done.' }];
+  script = [{ tools: [{ name: 'write_file', args: { path: 'a.txt', content: 'x' } }] }, { text: 'Wrote it, and yes.' }, { text: 'Third done.' }];
   const first = agent.send('Write a.txt');
   const approval = await waitForApproval(posted);
   assert.ok(approval);
-  await agent.send('Second message');
+  await agent.send('Second message: is this the Android app?');
+  await agent.send('/help');
   await agent.send('Third message');
-  await until(() => lastState().queue.length === 2);
-  assert.deepEqual(lastState().queue.map((q: any) => q.text), ['Second message', 'Third message']);
+  await until(() => lastState().queue.length === 3);
+  assert.deepEqual(lastState().queue.map((q: any) => q.text), ['Second message: is this the Android app?', '/help', 'Third message']);
   agent.resolveApproval(approval!, true);
   await first;
-  // The queued messages run by themselves, one after the other.
-  await until(() => chatRequests.length === 4 && !lastState().busy && lastState().queue.length === 0);
-  assert.match(userTexts()[2], /Second message/);
-  assert.match(userTexts()[3], /Third message/);
+  await until(() => chatRequests.length === 3 && !lastState().busy && lastState().queue.length === 0);
+  // The plain message went to the model right after the write, within the same task, marked as sent meanwhile.
+  assert.equal(chatRequests[1].messages.at(-2).role, 'tool');
+  assert.match(userTexts()[1], /while you were working[\s\S]*Second message: is this the Android app\?/);
+  assert.doesNotMatch(userTexts()[1], /Third message/);
+  // The slash command (and what came after it) waited until the task was done, then ran in order.
+  assert.ok(notices(posted).some((t) => /Commands:/.test(t)), '/help ran');
+  assert.match(userTexts()[2], /Third message/);
+  assert.doesNotMatch(userTexts()[2], /while you were working/);
+  const shown = posted.filter((m) => m.type === 'item/add' && m.item.type === 'user').map((m) => m.item.text);
+  assert.deepEqual(shown, ['Write a.txt', 'Second message: is this the Android app?', 'Third message']); // /help shows a notice
 
   // Stop pauses the queue; Resume continues it.
   posted.length = 0;
@@ -920,6 +947,250 @@ test('settings: in untrusted folders only restricted settings ignore the workspa
   mock.workspaceSettings['localAgent.customInstructions'] = 'from the repo';
   assert.equal(await updateUiSetting('systemPrompt', 'mine'), 'user');
   mock.workspace.isTrusted = true;
+});
+
+test('tool step limit: pauses with Continue and Never pause; 0 means the agent never pauses', async () => {
+  fs.writeFileSync(path.join(workdir, 'a.txt'), 'a\n');
+  const read = { tools: [{ name: 'read_file', args: { path: 'a.txt' } }] };
+  mock.settings['localAgent.maxToolSteps'] = 2;
+  const { agent, posted } = await makeAgent();
+  chatRequests = [];
+  script = [read, read, read, { text: 'Done.' }];
+  await agent.send('Read a.txt a few times');
+  assert.equal(chatRequests.length, 2, 'stopped after 2 tool steps');
+  const pause = posted.find((m) => m.type === 'item/add' && m.item.type === 'notice' && /Paused after 2 tool steps/.test(m.item.text)).item;
+  assert.equal(pause.action.id, 'continueSteps');
+  assert.deepEqual(pause.actions.map((a: any) => a.id), ['neverPause']);
+  assert.match(pause.text, /under Auto-approve/);
+
+  // "Never pause": the limit is switched off and the task continues to the end.
+  await agent.noticeAction(pause.id, 'neverPause');
+  assert.equal(mock.settings['localAgent.maxToolSteps'], 0);
+  assert.equal(chatRequests.length, 4);
+  assert.ok(posted.some((m) => m.type === 'item/update' && m.patch.text === 'Done.'));
+
+  // With 0, a long run is not paused at all.
+  chatRequests = [];
+  script = [read, read, read, read, read, { text: 'All read.' }];
+  await agent.send('Again');
+  assert.equal(chatRequests.length, 6);
+  // The view gets the value for the Auto-approve panel.
+  assert.equal(posted.filter((m) => m.type === 'state').at(-1).state.settings.maxToolSteps, 0);
+  agent.dispose();
+});
+
+test('cost: local servers are free; a cloud model without a listed price is asked about once; typed prices apply', async () => {
+  // The test server runs on this computer: free, and nothing is asked.
+  {
+    const { agent, posted } = await makeAgent();
+    script = [{ text: 'hi' }];
+    await agent.send('Hello');
+    await new Promise((r) => setTimeout(r, 30));
+    const cost = lastCost(posted);
+    assert.equal(cost.text, 'Free');
+    assert.ok(cost.free && cost.requests === 1);
+    assert.ok(!notices(posted).some((t) => /price/i.test(t)));
+    agent.dispose();
+  }
+
+  // A cloud provider whose model list has no prices: the user is asked once.
+  const globalState = new mock.MemoryMemento();
+  const { agent, posted, profiles } = await makeAgent(undefined, {}, quietPathIO, { cloud: true, globalState });
+  script = [{ text: 'one' }, { text: 'two' }];
+  await agent.send('First');
+  const ask = await waitFor(() => posted.find((m) => m.type === 'item/add' && m.item.type === 'notice' && /doesn't list a price/.test(m.item.text))?.item, 'price question');
+  assert.equal(ask.action.id, 'enterPrices|t::test-model');
+  assert.deepEqual(ask.actions.map((a: any) => a.id), ['priceFree|t::test-model', 'priceNever|t::test-model']);
+  let cost = lastCost(posted);
+  assert.ok(cost.unpriced && cost.text.startsWith('≥'), `unpriced total: ${cost.text}`);
+  assert.deepEqual(cost.target, { profileId: 't', model: 'test-model' });
+  assert.match(cost.details, /test-model \(Test\): no price/);
+  await agent.send('Second');
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(posted.filter((m) => m.type === 'item/add' && m.item.type === 'notice' && /doesn't list a price/.test(m.item.text)).length, 1, 'asked only once');
+
+  // "Enter prices" opens the editor for that model; the editor learns that no price is known.
+  await agent.noticeAction(ask.id, ask.action.id);
+  assert.deepEqual(posted.find((m) => m.type === 'openPrices'), { type: 'openPrices', profileId: 't', model: 'test-model' });
+  agent.postPriceInfo('t', 'test-model');
+  assert.equal(posted.filter((m) => m.type === 'priceInfo').at(-1).info.source, 'unknown');
+
+  // Typed prices (USD per million tokens) price the whole chat, including the earlier requests.
+  await agent.setPrice('t', 'test-model', { input: 3, output: 15 });
+  cost = lastCost(posted);
+  const expected = (cost.inputTokens * 3 + cost.outputTokens * 15) / 1_000_000;
+  assert.ok(!cost.unpriced && Math.abs(cost.amount - expected) < 1e-12, `${cost.amount} vs ${expected}`);
+  assert.equal(cost.requests, 2);
+  assert.equal(posted.filter((m) => m.type === 'priceInfo').at(-1).info.source, 'custom');
+  assert.equal(profiles.price('t', 'test-model')?.output, 15);
+
+  // Invalid prices are refused; the saved ones stay.
+  await agent.setPrice('t', 'test-model', { input: -1, output: 2 });
+  assert.equal(profiles.price('t', 'test-model')?.input, 3);
+
+  // Removing them leaves the chat unpriced again, but the question is not repeated, not even in a new window.
+  await agent.setPrice('t', 'test-model', undefined);
+  assert.equal(profiles.price('t', 'test-model'), undefined);
+  assert.ok(lastCost(posted).unpriced);
+  agent.dispose();
+  const later = await makeAgent(undefined, {}, quietPathIO, { cloud: true, globalState });
+  script = [{ text: 'three' }];
+  await later.agent.send('Third');
+  await new Promise((r) => setTimeout(r, 30));
+  assert.ok(!later.posted.some((m) => m.type === 'item/add' && m.item.type === 'notice' && /price/.test(m.item.text)));
+  later.agent.dispose();
+});
+
+test('cost: "It\'s free" and "Don\'t ask again" answer the question; the notice goes away', async () => {
+  const { agent, posted, profiles } = await makeAgent(undefined, {}, quietPathIO, { cloud: true });
+  script = [{ text: 'one' }];
+  await agent.send('First');
+  const ask = await waitFor(() => posted.find((m) => m.type === 'item/add' && m.item.type === 'notice' && /doesn't list a price/.test(m.item.text))?.item, 'price question');
+  await agent.noticeAction(ask.id, 'priceFree|t::test-model');
+  assert.deepEqual({ ...profiles.price('t', 'test-model') }, { input: 0, output: 0 });
+  assert.ok(posted.some((m) => m.type === 'item/remove' && m.id === ask.id));
+  const cost = lastCost(posted);
+  assert.equal(cost.text, '$0.00');
+  assert.ok(!cost.unpriced);
+  // A broken action id is ignored.
+  await agent.noticeAction(ask.id, 'priceFree|no-separator');
+  agent.dispose();
+
+  // "Don't ask again": no price is set, the chat stays unpriced, and the question is not asked again.
+  const second = await makeAgent(undefined, {}, quietPathIO, { cloud: true });
+  script = [{ text: 'one' }, { text: 'two' }];
+  await second.agent.send('First');
+  const ask2 = await waitFor(() => second.posted.find((m) => m.type === 'item/add' && m.item.type === 'notice' && /doesn't list a price/.test(m.item.text))?.item, 'price question');
+  await second.agent.noticeAction(ask2.id, 'priceNever|t::test-model');
+  assert.ok(second.posted.some((m) => m.type === 'item/remove' && m.id === ask2.id));
+  assert.equal(second.profiles.price('t', 'test-model'), undefined);
+  assert.equal(second.profiles.priceAsked('t', 'test-model'), true);
+  assert.ok(lastCost(second.posted).unpriced);
+  await second.agent.send('Second');
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(second.posted.filter((m) => m.type === 'item/add' && m.item.type === 'notice' && /doesn't list a price/.test(m.item.text)).length, 1);
+  second.agent.dispose();
+});
+
+test('cost: prices from the provider\'s model list, overridden by typed prices; a cost the server reports is used as is', async () => {
+  // OpenRouter lists prices in USD per token: $2 / $10 per million, $0.50 per million cached.
+  modelExtra = { pricing: { prompt: '0.000002', completion: '0.00001', input_cache_read: '0.0000005' } };
+  const { agent, posted } = await makeAgent(undefined, {}, quietPathIO, { cloud: true });
+  script = [{ text: 'one' }];
+  await agent.send('First');
+  await new Promise((r) => setTimeout(r, 30));
+  assert.ok(!notices(posted).some((t) => /price/i.test(t)), 'nothing to ask');
+  let cost = lastCost(posted);
+  const in1 = cost.inputTokens;
+  const out1 = cost.outputTokens;
+  assert.ok(Math.abs(cost.amount - (in1 * 2 + out1 * 10) / 1_000_000) < 1e-12);
+  agent.postPriceInfo('t', 'test-model');
+  let info = posted.filter((m) => m.type === 'priceInfo').at(-1).info;
+  assert.equal(info.source, 'provider');
+  assert.deepEqual({ ...info.listed }, { input: 2, output: 10, cachedInput: 0.5 });
+  assert.equal(info.reportsCost, false);
+
+  // The user's own prices win over the listed ones.
+  await agent.setPrice('t', 'test-model', { input: 1, output: 1 });
+  cost = lastCost(posted);
+  assert.ok(Math.abs(cost.amount - (in1 + out1) / 1_000_000) < 1e-12);
+
+  // A request whose cost the server reports (OpenRouter's usage.cost) adds exactly that amount.
+  usageExtra = { cost: 0.5 };
+  script = [{ text: 'two' }];
+  await agent.send('Second');
+  await new Promise((r) => setTimeout(r, 30));
+  cost = lastCost(posted);
+  assert.ok(Math.abs(cost.amount - ((in1 + out1) / 1_000_000 + 0.5)) < 1e-9, `${cost.amount}`);
+  agent.postPriceInfo('t', 'test-model');
+  info = posted.filter((m) => m.type === 'priceInfo').at(-1).info;
+  assert.equal(info.reportsCost, true);
+  agent.dispose();
+});
+
+test('cost: kept with the chat across reloads and in the history list; a new task starts at zero', async () => {
+  modelExtra = { pricing: { prompt: '0.000002', completion: '0.00001' } };
+  const historyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-hist-'));
+  const workspaceState = new mock.MemoryMemento();
+  const globalState = new mock.MemoryMemento();
+  const { agent, posted } = await makeAgent(undefined, {}, quietPathIO, { cloud: true, historyDir, workspaceState, globalState });
+  script = [{ text: 'one' }];
+  await agent.send('Price me');
+  await new Promise((r) => setTimeout(r, 30));
+  const cost = lastCost(posted);
+  assert.match(cost.text, /^\$\d/);
+  const entry = posted.filter((m) => m.type === 'history').at(-1).entries[0];
+  assert.equal(entry.cost, cost.text);
+  agent.dispose();
+
+  // Reloaded window: the same total.
+  const reloaded = await makeAgent(undefined, {}, quietPathIO, { cloud: true, historyDir, workspaceState, globalState });
+  await reloaded.agent.postState();
+  assert.equal(lastCost(reloaded.posted).text, cost.text);
+  await reloaded.agent.newTask();
+  assert.equal(lastCost(reloaded.posted).text, '');
+  reloaded.agent.dispose();
+});
+
+test('cost in other currencies: prices typed in yuan, shown in yuan or converted with the user\'s rate', async () => {
+  const historyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-hist-'));
+  const { agent, posted, profiles } = await makeAgent(undefined, {}, quietPathIO, { cloud: true, historyDir });
+  script = [{ text: 'one' }];
+  await agent.send('First');
+  await new Promise((r) => setTimeout(r, 30));
+  // ¥2 / ¥8 per million tokens, typed in yuan.
+  await agent.setPrice('t', 'test-model', { input: 2, output: 8, currency: 'CNY' });
+  assert.equal(profiles.price('t', 'test-model')?.currency, 'CNY');
+  agent.postPriceInfo('t', 'test-model');
+  assert.equal(posted.filter((m) => m.type === 'priceInfo').at(-1).info.price.currency, 'CNY');
+  let cost = lastCost(posted);
+  const yuan = (cost.inputTokens * 2 + cost.outputTokens * 8) / 1_000_000;
+
+  // Shown in US dollars (the default) without a rate: the yuan amount is shown as it is, and the rate is asked for.
+  assert.equal(cost.currency, 'USD');
+  assert.deepEqual(cost.missingRates, ['CNY']);
+  assert.match(cost.text, /^CN¥/);
+
+  // With 1 USD = 7.25 CNY it is converted.
+  mock.settings['localAgent.exchangeRates'] = { CNY: 7.25 };
+  agent.onSettingsChanged();
+  await agent.postState();
+  cost = lastCost(posted);
+  assert.deepEqual(cost.missingRates, []);
+  assert.ok(Math.abs(cost.amount - yuan / 7.25) < 1e-12);
+  assert.match(cost.text, /^\$/);
+
+  // Shown in yuan: no conversion needed, and the history list follows the setting.
+  mock.settings['localAgent.costCurrency'] = 'cny';
+  agent.onSettingsChanged();
+  await agent.postState();
+  cost = lastCost(posted);
+  assert.equal(cost.currency, 'CNY');
+  assert.ok(Math.abs(cost.amount - yuan) < 1e-12);
+  assert.match(cost.text, /^CN¥/);
+  await waitFor(() => posted.filter((m) => m.type === 'history').at(-1)?.entries[0]?.cost?.startsWith('CN¥'), 'history cost in yuan');
+
+  // Invalid currency codes are refused.
+  await agent.setPrice('t', 'test-model', { input: 1, output: 1, currency: 'yuan' });
+  assert.equal(profiles.price('t', 'test-model')?.currency, 'CNY');
+  delete mock.settings['localAgent.exchangeRates'];
+  delete mock.settings['localAgent.costCurrency'];
+  agent.dispose();
+});
+
+test('small context optimizations can be switched from the chat panel', async () => {
+  const { updateUiSetting } = require('../settings') as typeof import('../settings');
+  const { agent, posted } = await makeAgent();
+  await agent.postState();
+  assert.equal(posted.filter((m) => m.type === 'state').at(-1).state.settings.smallContextMode, 'off'); // set by beforeEach
+  await updateUiSetting('smallContextMode', 'on');
+  assert.equal(mock.settings['localAgent.smallContextMode'], 'on');
+  await agent.postState();
+  assert.equal(posted.filter((m) => m.type === 'state').at(-1).state.settings.smallContextMode, 'on');
+  delete mock.settings['localAgent.smallContextMode'];
+  await agent.postState();
+  assert.equal(posted.filter((m) => m.type === 'state').at(-1).state.settings.smallContextMode, 'auto', 'auto by default');
+  agent.dispose();
 });
 
 test('a duplicated profile gets the API key of the original without the view ever seeing it', async () => {
@@ -1377,7 +1648,7 @@ test('small context: masking, a summary with the pinned plan and session notes f
 
   // The notes went to the session notes file.
   const notesFile = path.join(workdir, '.local-agent', 'session-notes.md');
-  assert.match(fs.readFileSync(notesFile, 'utf8'), /^<!-- Local AI Agent session notes[\s\S]*NOTETOKEN/);
+  assert.match(fs.readFileSync(notesFile, 'utf8'), /^<!-- AI Code Buddy session notes[\s\S]*NOTETOKEN/);
 
   // Manual compaction: masking (old reads hidden) + a summary with the pinned plan and the re-read notes.
   await agent.send('/compact');

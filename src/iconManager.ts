@@ -122,7 +122,7 @@ export class IconManager implements vscode.Disposable {
       this.log.appendLine(`[icon] could not update ${this.iconFile}: ${msg}`);
       if (!this.warned) {
         this.warned = true;
-        void vscode.window.showWarningMessage(`Local AI Agent: ${this.problem}`);
+        void vscode.window.showWarningMessage(`AI Code Buddy: ${this.problem}`);
       }
       return false;
     }

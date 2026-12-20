@@ -51,14 +51,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       // The extension was updated but this window still has the old list of settings; only a reload refreshes it.
       void vscode.window
         .showWarningMessage(
-          'Local AI Agent was updated, but this window still uses the settings of the old version, so the change could not be saved. Reload the window to finish the update.',
+          'AI Code Buddy was updated, but this window still uses the settings of the old version, so the change could not be saved. Reload the window to finish the update.',
           'Reload Window',
         )
         .then((choice) => {
           if (choice) void vscode.commands.executeCommand('workbench.action.reloadWindow');
         });
     } else {
-      void vscode.window.showErrorMessage(`Local AI Agent: ${text}`);
+      void vscode.window.showErrorMessage(`AI Code Buddy: ${text}`);
     }
     void this.agent.postState().catch(() => undefined);
     void this.postIcon().catch(() => undefined);
@@ -238,6 +238,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         return this.agent.editQueued(msg.id);
       case 'resumeQueue':
         return this.agent.resumeQueue();
+      case 'getPrice':
+        return this.agent.postPriceInfo(String(msg.profileId), String(msg.model));
+      case 'setPrice':
+        return this.agent.setPrice(String(msg.profileId), String(msg.model), msg.price);
       case 'historyEncryption':
         return this.agent.historyEncryption(msg.action);
     }
@@ -254,7 +258,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src 'nonce-${nonce}'; img-src ${webview.cspSource} data:;">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link href="${css}" rel="stylesheet">
-<title>Local AI Agent</title>
+<title>AI Code Buddy</title>
 </head>
 <body>
 <div id="app">
@@ -274,6 +278,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       <div class="meter" id="meter"><div class="meter-fill" id="meterFill"></div><div class="meter-mark" id="meterMark"></div></div>
       <div class="context-row">
         <span id="ctxLabel" class="ctx-label"></span>
+        <button id="costBtn" class="link-btn cost-btn" hidden></button>
         <button id="compactBtn" class="link-btn" title="Summarize older messages now">Compact</button>
       </div>
       <div id="ctxSource" class="ctx-source"></div>
@@ -308,6 +313,34 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     </div>
     <div id="pfStatus" class="status-line" hidden></div>
 
+    <div class="panel-head" id="priceSection"><h3>Model prices</h3></div>
+    <div id="prModel" class="price-model"></div>
+    <div id="prSource" class="hint"></div>
+    <div class="price-grid">
+      <label class="field">Input<input id="prIn" type="number" min="0" step="any" inputmode="decimal" placeholder="0.00"></label>
+      <label class="field">Cached input<input id="prCached" type="number" min="0" step="any" inputmode="decimal" placeholder="Same as input"></label>
+      <label class="field">Output<input id="prOut" type="number" min="0" step="any" inputmode="decimal" placeholder="0.00"></label>
+    </div>
+    <div class="price-grid">
+      <label class="field">Currency<select id="prCurrency" aria-label="Currency of these prices"></select></label>
+      <label class="field">Prices per
+        <select id="prUnit">
+          <option value="1000000">million tokens</option>
+          <option value="1000">thousand tokens</option>
+        </select>
+      </label>
+    </div>
+    <div class="buttons">
+      <button id="prSave" class="secondary">Save prices</button>
+      <button id="prFree" class="secondary" title="This model costs nothing (a free tier, or your own server)">It's free</button>
+      <button id="prClear" class="link-btn" hidden>Remove my prices</button>
+      <span id="prStatus" class="hint inline-hint"></span>
+    </div>
+    <div class="hint">The cost next to the context meter is an estimate from the tokens each reply used. Prices you enter are kept on this computer and apply to every chat that used the model, including saved ones.</div>
+    <label class="field">Show costs in<select id="prDisplay" aria-label="Currency for costs"></select></label>
+    <div id="prRates" class="price-rates"></div>
+    <div id="prRatesHint" class="hint" hidden>Exchange rates convert costs between currencies: how much of each currency one US dollar buys. They're only needed when prices and costs use different currencies. Nothing is fetched from the internet, so update them now and then.</div>
+
     <div class="panel-head"><h3>Context management</h3></div>
     <label class="check"><input id="stCompact" type="checkbox"> Automatically compact the conversation</label>
     <label class="field">Compact at <span id="stThresholdVal"></span>% of the context window
@@ -315,6 +348,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     </label>
     <label class="field">Default context window (when not detected)<input id="stDefaultCtx" type="number" min="1024" step="1024"></label>
     <label class="field">Max output tokens (0 = server default)<input id="stMaxOut" type="number" min="0" step="256"></label>
+    <label class="field">Small context optimizations
+      <select id="stSmall">
+        <option value="auto">Auto: on for context windows of 48K tokens or less</option>
+        <option value="on">Always on</option>
+        <option value="off">Off</option>
+      </select>
+    </label>
+    <div id="stSmallHint" class="hint"></div>
     <div class="panel-head"><h3>System prompt</h3></div>
     <label class="field">Your instructions for the model (optional)
       <textarea id="stPrompt" rows="5" spellcheck="false" placeholder="${SYSTEM_PROMPT_PLACEHOLDER}"></textarea>
@@ -367,7 +408,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     </svg>
     <h2>Do you trust the files in this folder?</h2>
     <div id="trustPath" class="trust-path"></div>
-    <p>Local AI Agent loads project rules (<code>AGENTS.md</code>, <code>.clinerules</code>), skills and session notes from this folder, and can read, edit, and run its files. Only continue if you trust where it came from.</p>
+    <p>AI Code Buddy loads project rules (<code>AGENTS.md</code>, <code>.clinerules</code>), skills and session notes from this folder, and can read, edit, and run its files. Only continue if you trust where it came from.</p>
     <div class="buttons trust-buttons"><button id="trustBtn">Trust folder</button></div>
     <button id="restrictedBtn" class="link-btn">Continue without trusting</button>
     <p class="hint">Without trust, nothing is loaded from the folder automatically and every file edit and command needs your approval.</p>
@@ -387,7 +428,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
   <section id="onboarding" class="onboarding" hidden>
     <div class="ob-step" data-step="welcome">
-      <h2>Welcome to Local AI Agent</h2>
+      <h2>Welcome to AI Code Buddy</h2>
       <p>Let's connect an AI provider and choose the models the agent uses.</p>
       <ul class="ob-list">
         <li><b>Plan mode</b> explores your code without changing anything and proposes a plan.</li>
@@ -552,6 +593,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
             <option value="block">Block</option>
           </select>
         </div>
+        <div class="aa-row aa-steps" title="How many tool steps the agent takes for one message before it pauses and asks you to continue.">
+          ${ICONS.steps}<span>Pause after</span>
+          <input id="aaSteps" type="number" min="1" max="100000" step="1" aria-label="Tool steps before pausing">
+          <span>tool steps</span>
+          <label class="aa-never"><input id="aaNoLimit" type="checkbox"> Never pause</label>
+        </div>
         <div class="hint">Files outside the workspace, commands that change the Windows PATH, and everything in an untrusted folder always ask.</div>
       </div>
     </div>
@@ -565,11 +612,16 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     <textarea id="input" rows="3" placeholder="Describe a task, or type / for commands… (Enter to send, Shift+Enter for a new line)"></textarea>
     <div class="composer-row">
       <div class="left">
-        <select id="modeSelect" title="Plan: read-only exploration and a plan. Act: edits files and runs commands. Chat: no tools." aria-label="Mode">
-          <option value="plan">Plan</option>
-          <option value="act">Act</option>
-          <option value="chat">Chat</option>
-        </select>
+        <div class="mode-picker">
+          <button id="modeBtn" class="mode-btn" aria-haspopup="listbox" aria-expanded="false" aria-controls="modeMenu" title="Mode. Plan: read-only exploration and a plan. Act: edits files and runs commands. Chat: no tools.">
+            <span id="modeLabel">Act</span><span class="mode-chev" aria-hidden="true">▴</span>
+          </button>
+          <div id="modeMenu" class="mode-menu" role="listbox" aria-label="Mode" hidden>
+            <div class="mode-opt" role="option" data-mode="plan" tabindex="-1"><span class="mode-name">Plan</span><span class="mode-desc">Explores and plans, changes nothing</span></div>
+            <div class="mode-opt" role="option" data-mode="act" tabindex="-1"><span class="mode-name">Act</span><span class="mode-desc">Edits files and runs commands</span></div>
+            <div class="mode-opt" role="option" data-mode="chat" tabindex="-1"><span class="mode-name">Chat</span><span class="mode-desc">Just talks, no tools</span></div>
+          </div>
+        </div>
         <button id="newTaskBtn" class="secondary" title="Start a new task">New task</button>
         <button id="saveBtn" class="secondary" title="Save this chat to a file">Save</button>
         <button id="attachBtn" class="secondary" title="Attach images (or paste them with Ctrl+V)">Image</button>
@@ -600,6 +652,7 @@ const ICONS = {
   globe: svg('<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 3.6 5.4 3.6 8.5s-1.1 5.9-3.6 8.5c-2.5-2.6-3.6-5.4-3.6-8.5s1.1-5.9 3.6-8.5z"/>'),
   push: svg('<circle cx="6" cy="18" r="2"/><circle cx="6" cy="6" r="2"/><path d="M6 8v8"/><path d="M18 20v-9a3 3 0 0 0-3-3H10"/><path d="M15 16l3-3 3 3"/>'),
   history: svg('<path d="M3.5 12a8.5 8.5 0 1 0 2.5-6"/><path d="M3 4v4h4"/><path d="M12 7.5V12l3 2"/>', 13),
+  steps: svg('<path d="M4 19h4v-4h4v-4h4V7h4"/><path d="M4 5v4"/><path d="M4 5h4"/>'),
 };
 
 function makeNonce(): string {

@@ -82,6 +82,10 @@ export interface TokenUsage {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
+  /** Prompt tokens served from the provider's cache (billed at the cached price). */
+  cachedTokens?: number;
+  /** Cost in USD as reported by the server (OpenRouter does this). */
+  cost?: number;
 }
 
 export interface ModelInfo {
@@ -100,6 +104,8 @@ export interface ModelInfo {
   toolUse?: boolean;
   /** LM Studio: whether the model accepts images. */
   vision?: boolean;
+  /** Prices published by the provider in its model list (OpenRouter, LiteLLM), in USD per million tokens. */
+  price?: { input: number; output: number; cachedInput?: number };
 }
 
 export type ContextSource = 'override' | 'loaded' | 'learned' | 'server' | 'model-max' | 'preset' | 'default';

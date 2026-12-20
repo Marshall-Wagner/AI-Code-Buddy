@@ -1,7 +1,7 @@
 {
   "name": "local-ai-agent",
-  "displayName": "Local AI Agent",
-  "description": "Agentic coding assistant for LM Studio and OpenAI-compatible servers, with model discovery, context-window detection and automatic context compaction.",
+  "displayName": "AI Code Buddy",
+  "description": "An AI coding agent for VS Code and VSCodium that works with any model: LM Studio, OpenAI, DeepSeek or any OpenAI-compatible API, local or cloud.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -11,7 +11,7 @@
     "url": "https://github.com/Marshall-Wagner/ai-code-buddy/issues"
   },
   "homepage": "https://github.com/Marshall-Wagner/ai-code-buddy#readme",
-  "version": "0.6.1",
+  "version": "0.8.0",
   "publisher": "local",
   "private": true,
   "engines": {
@@ -38,7 +38,7 @@
       "activitybar": [
         {
           "id": "localAgent",
-          "title": "Local AI Agent",
+          "title": "AI Code Buddy",
           "icon": "media/icon.svg"
         }
       ]
@@ -56,55 +56,55 @@
       {
         "command": "localAgent.newTask",
         "title": "New Task",
-        "category": "Local AI Agent",
+        "category": "AI Code Buddy",
         "icon": "$(add)"
       },
       {
         "command": "localAgent.showHistory",
         "title": "Chat History",
-        "category": "Local AI Agent",
+        "category": "AI Code Buddy",
         "icon": "$(history)"
       },
       {
         "command": "localAgent.setup",
         "title": "Setup Wizard (Providers and Plan/Act Models)",
-        "category": "Local AI Agent",
+        "category": "AI Code Buddy",
         "icon": "$(rocket)"
       },
       {
         "command": "localAgent.saveChat",
         "title": "Save Chat…",
-        "category": "Local AI Agent",
+        "category": "AI Code Buddy",
         "icon": "$(save)"
       },
       {
         "command": "localAgent.compactNow",
         "title": "Compact Context Now",
-        "category": "Local AI Agent",
+        "category": "AI Code Buddy",
         "icon": "$(fold)"
       },
       {
         "command": "localAgent.refreshModels",
         "title": "Refresh Models",
-        "category": "Local AI Agent",
+        "category": "AI Code Buddy",
         "icon": "$(refresh)"
       },
       {
         "command": "localAgent.setApiKey",
         "title": "Set API Key for Active Profile",
-        "category": "Local AI Agent",
+        "category": "AI Code Buddy",
         "icon": "$(key)"
       },
       {
         "command": "localAgent.openSettings",
         "title": "Connection Settings",
-        "category": "Local AI Agent",
+        "category": "AI Code Buddy",
         "icon": "$(gear)"
       },
       {
         "command": "localAgent.trustFolder",
         "title": "Trust This Folder…",
-        "category": "Local AI Agent",
+        "category": "AI Code Buddy",
         "icon": "$(shield)"
       }
     ],
@@ -138,7 +138,7 @@
       ]
     },
     "configuration": {
-      "title": "Local AI Agent",
+      "title": "AI Code Buddy",
       "properties": {
         "localAgent.icon": {
           "type": "string",
@@ -187,12 +187,30 @@
             "off"
           ],
           "enumDescriptions": [
-            "On when the model's context window is 48K tokens or less.",
-            "Always on.",
-            "Off."
+            "On when the model's context window is 48K tokens (49,152) or less, such as 32K.",
+            "Always on, whatever the context window.",
+            "Off, even for small context windows."
           ],
           "default": "auto",
-          "markdownDescription": "Experimental. Techniques for small context windows (e.g. 32K): tighter tool output limits with the full output kept retrievable (`read_output`), outlines instead of whole large files, hiding older tool output during compaction (observation masking), and shorter tool descriptions."
+          "markdownDescription": "Small context optimizations, for context windows such as 32K: long tool output is cut to an excerpt (the agent can fetch the rest with `read_output`), large files come back as an outline, older tool output is hidden during compaction (observation masking), and tool descriptions are shorter. Also in the chat panel under ⚙ → Context management."
+        },
+        "localAgent.costCurrency": {
+          "type": "string",
+          "default": "USD",
+          "pattern": "^[A-Za-z]{3}$",
+          "patternErrorMessage": "Use a three-letter currency code such as USD, CNY, JPY or EUR.",
+          "markdownDescription": "Currency for the chat cost estimate, as a three-letter code such as `USD`, `CNY`, `JPY` or `EUR`. Costs in other currencies are converted with `#localAgent.exchangeRates#`. Also in the chat panel under ⚙ → Model prices.",
+          "scope": "application"
+        },
+        "localAgent.exchangeRates": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "default": {},
+          "markdownDescription": "How much of each currency one US dollar buys, for converting costs between currencies, for example `{ \"CNY\": 7.1, \"JPY\": 150 }`. Only needed when prices and the cost display use different currencies. Nothing is fetched from the internet: update the rates yourself now and then. Also in the chat panel under ⚙ → Model prices.",
+          "scope": "application"
         },
         "localAgent.sessionNotesFile": {
           "type": "string",
@@ -311,8 +329,8 @@
         "localAgent.maxToolSteps": {
           "type": "number",
           "default": 25,
-          "minimum": 1,
-          "description": "Maximum number of tool-calling rounds per message before the agent pauses and waits for you."
+          "minimum": 0,
+          "markdownDescription": "How many tool steps the agent may take for one message before it pauses and asks you to continue. **0** means it never pauses. Also set in the Auto-approve panel."
         },
         "localAgent.commandTimeoutSeconds": {
           "type": "number",
@@ -385,7 +403,7 @@
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
     "test": "npm run compile && node --test \"out/test/**/*.test.js\"",
-    "package": "npm run compile && vsce package --no-dependencies --out releases/"
+    "package": "npm run compile && node scripts/package.js"
   },
   "devDependencies": {
     "@types/node": "^20.19.0",

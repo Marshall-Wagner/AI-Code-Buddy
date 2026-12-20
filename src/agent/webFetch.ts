@@ -122,7 +122,7 @@ export async function fetchWebPage(
         signal: link.signal,
         headers: {
           // A generic client name; nothing about the user.
-          'User-Agent': 'Mozilla/5.0 (compatible; LocalAIAgent; VS Code extension)',
+          'User-Agent': 'Mozilla/5.0 (compatible; AICodeBuddy; VS Code extension)',
           Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,application/json;q=0.9,*/*;q=0.5',
         },
       });

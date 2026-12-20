@@ -262,11 +262,18 @@ function finalizeToolCalls(calls: Map<number, ToolCallAccumulator>): ToolCall[] 
     }));
 }
 
-function toUsage(u: any): TokenUsage | undefined {
+/** A usage report in the OpenAI format and its variants (exported for tests). */
+export function toUsage(u: any): TokenUsage | undefined {
   if (!u || typeof u !== 'object') return undefined;
   const prompt = Number(u.prompt_tokens ?? u.input_tokens ?? 0);
   const completion = Number(u.completion_tokens ?? u.output_tokens ?? 0);
   if (!Number.isFinite(prompt) || prompt <= 0) return undefined;
   const total = Number(u.total_tokens ?? prompt + completion);
-  return { promptTokens: prompt, completionTokens: Number.isFinite(completion) ? completion : 0, totalTokens: total };
+  // Cached prompt tokens: OpenAI (prompt_tokens_details.cached_tokens), DeepSeek (prompt_cache_hit_tokens).
+  const cached = Number(u.prompt_tokens_details?.cached_tokens ?? u.prompt_cache_hit_tokens ?? u.cache_read_input_tokens ?? 0);
+  const cost = typeof u.cost === 'number' && Number.isFinite(u.cost) && u.cost >= 0 ? u.cost : undefined;
+  const usage: TokenUsage = { promptTokens: prompt, completionTokens: Number.isFinite(completion) ? completion : 0, totalTokens: total };
+  if (Number.isFinite(cached) && cached > 0) usage.cachedTokens = Math.min(cached, prompt);
+  if (cost !== undefined) usage.cost = cost;
+  return usage;
 }

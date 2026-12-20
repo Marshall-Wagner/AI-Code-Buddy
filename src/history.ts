@@ -6,6 +6,7 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { EncryptionConfig, HistoryCipher, HistoryLockedError, isEnvelope } from './historyCrypto';
+import { ChatUsage } from './pricing';
 
 export interface HistoryWorkspace {
   name?: string;
@@ -30,6 +31,8 @@ export interface HistoryMeta {
   messages: number;
   /** Prompt size at the last save. */
   tokens?: number;
+  /** Tokens per model, so the list can show the chat's cost with the current prices. */
+  costUsage?: ChatUsage;
 }
 
 /** A request, from another window, to resume a chat once its workspace is open. */

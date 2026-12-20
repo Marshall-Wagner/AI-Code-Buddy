@@ -2,15 +2,14 @@ import * as vscode from 'vscode';
 import { ChatFormat, DEFAULT_FILE_NAME_TEMPLATE } from './chatExport';
 import { parseGitPushPolicy } from './agent/gitGuard';
 import { UiSettings } from './protocol';
+import { BASE_CURRENCY, parseCurrency, parseRates } from './pricing';
 
 export interface AgentSettings extends UiSettings {
   pathGuard: 'restore' | 'warn' | 'off';
   checkProblemsAfterEdits: boolean;
-  smallContextMode: 'auto' | 'on' | 'off';
   sessionNotesFile: string;
   projectRules: boolean;
   temperature?: number;
-  maxToolSteps: number;
   commandTimeoutSeconds: number;
   commandShell: string;
   customInstructions: string;
@@ -35,6 +34,10 @@ const UI_KEYS: Record<keyof UiSettings, string> = {
   autoApproveGitPush: 'autoApprove.gitPush',
   systemPrompt: 'customInstructions',
   systemPromptMode: 'customInstructionsMode',
+  maxToolSteps: 'maxToolSteps',
+  smallContextMode: 'smallContextMode',
+  costCurrency: 'costCurrency',
+  exchangeRates: 'exchangeRates',
 };
 
 export function getSettings(): AgentSettings {
@@ -65,13 +68,16 @@ export function getSettings(): AgentSettings {
     autoApproveWeb: c.get<boolean>('autoApprove.webFetch', false),
     autoApproveGitPush: parseGitPushPolicy(c.get<string>('autoApprove.gitPush')),
     historyMaxEntries: Math.floor(num('chatHistory.maxEntries', 300, 0, 10_000)),
-    maxToolSteps: Math.floor(num('maxToolSteps', 25, 1, 1000)),
+    // 0 = never pause.
+    maxToolSteps: Math.floor(num('maxToolSteps', 25, 0, 100_000)),
     commandTimeoutSeconds: Math.floor(num('commandTimeoutSeconds', 120, 5, 24 * 3600)),
     commandShell: c.get<string>('commandShell', '') ?? '',
     customInstructions: c.get<string>('customInstructions', '') ?? '',
     systemPrompt: c.get<string>('customInstructions', '') ?? '',
     systemPromptMode: c.get<string>('customInstructionsMode') === 'replace' ? 'replace' : 'add',
     showDiffBeforeEdits: c.get<boolean>('showDiffBeforeEdits', true),
+    costCurrency: parseCurrency(c.get<string>('costCurrency')) ?? BASE_CURRENCY,
+    exchangeRates: parseRates(c.get<unknown>('exchangeRates')),
   };
 }
 
@@ -89,6 +95,10 @@ export function uiSettings(s: AgentSettings = getSettings()): UiSettings {
     autoApproveGitPush: s.autoApproveGitPush,
     systemPrompt: s.systemPrompt,
     systemPromptMode: s.systemPromptMode,
+    maxToolSteps: s.maxToolSteps,
+    smallContextMode: s.smallContextMode,
+    costCurrency: s.costCurrency,
+    exchangeRates: s.exchangeRates,
   };
 }
 
@@ -119,7 +129,7 @@ export async function rememberChatSaveSettings(folder: string, format: ChatForma
 
 /** Settings VS Code only reads from user settings (scope "application"). */
 function isApplicationSetting(key: string): boolean {
-  return key.startsWith('autoApprove.') || key === 'icon';
+  return key.startsWith('autoApprove.') || key === 'icon' || key === 'costCurrency' || key === 'exchangeRates';
 }
 
 /**

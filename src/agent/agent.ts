@@ -17,9 +17,9 @@ import {
   resolveFolder,
   suggestFileBase,
 } from '../chatExport';
-import { discoverModels, DiscoveryResult } from '../api/discovery';
+import { discoverModels, DiscoveryResult, hostOf } from '../api/discovery';
 import { resolveEndpoint } from '../api/endpoint';
-import { errorMessage, extractContextLimit, friendlyError, isContextOverflowError, isToolsUnsupportedError } from '../api/errors';
+import { errorMessage, extractContextLimit, friendlyError, isContextOverflowError, isLanUrl, isLocalUrl, isToolsUnsupportedError } from '../api/errors';
 import { isTransientNetworkError, RetryInfo } from '../api/http';
 import { splitReasoning } from '../api/thinkParser';
 import {
@@ -59,9 +59,10 @@ import {
   UiNotice,
   UiTool,
   UiUser,
+  CostView,
   UsageView,
 } from '../protocol';
-import { AgentSettings, getChatSaveSettings, getSettings, rememberChatSaveSettings, systemPromptSource, uiSettings, updateUiSetting } from '../settings';
+import { AgentSettings, getChatSaveSettings, getSettings, rememberChatSaveSettings, systemPromptSource, uiSettings, updateSetting, updateUiSetting } from '../settings';
 import {
   AgentMode,
   ChatMessage,
@@ -71,10 +72,24 @@ import {
   ModelSetup,
   ModelSlot,
   ProviderProfile,
+  TokenUsage,
   ToolCall,
   ToolDefinition,
   ToolMessage,
 } from '../types';
+import {
+  addUsage,
+  ChatUsage,
+  convertAmounts,
+  formatConverted,
+  formatTokens as fmtTokens,
+  ModelPrice,
+  parsePrice,
+  parseUsage,
+  PriceSource,
+  totalCost,
+  usageKey,
+} from '../pricing';
 import { MistakeTracker } from './mistakes';
 import { EMPTY_CONTEXT, loadProjectContext, ProjectContext, readSkill } from './projectContext';
 import { analyzePathChange, describePathChange, PathGuardIO, pathModifyingCommand, PathSnapshot, windowsPathIO } from './pathGuard';
@@ -103,7 +118,7 @@ import { AGENT_TOOLS, ApprovalRequest, ApprovalResult, executeTool, READ_ONLY_TO
 const OFFLOADABLE = new Set(['run_command', 'search_files', 'list_files', 'fetch_url']);
 
 const NOTES_HEADER =
-  '<!-- Local AI Agent session notes. The agent re-reads this file after every context compaction and at the start of a new task. You can edit it (the agent asks you to approve edits made outside it). -->';
+  '<!-- AI Code Buddy session notes. The agent re-reads this file after every context compaction and at the start of a new task. You can edit it (the agent asks you to approve edits made outside it). -->';
 const NOTES_FINGERPRINTS_KEY = 'localAgent.notesFingerprints';
 
 function notesHash(text: string): string {
@@ -199,6 +214,8 @@ interface PersistedTask {
   historyDirty?: boolean;
   /** The user deleted this chat from the history: it is saved again only if the conversation continues. */
   historyDeleted?: boolean;
+  /** Tokens (and reported costs) per profile and model, for the cost estimate. */
+  costUsage?: ChatUsage;
 }
 
 /** This workspace's chat when the history is encrypted. */
@@ -265,6 +282,14 @@ export class Agent implements vscode.Disposable {
   private title?: string;
   private historyDirty = false;
   private historyDeleted = false;
+  /** Tokens used by this chat per profile and model (priced when shown, so later price changes apply). */
+  private chatUsage: ChatUsage = {};
+  /** Models whose price was asked for in this window (the stored marker covers later windows). */
+  private readonly priceAskedNow = new Set<string>();
+  /** Profiles whose server reported a request's cost itself (OpenRouter does). */
+  private readonly costReportedBy = new Set<string>();
+  /** Currency and exchange rates the history list was last shown with. */
+  private costSettingsKey = '';
   /** History writes run one after another. */
   private historyQueue: Promise<void> = Promise.resolve();
   /** The history is encrypted (with a passphrase); see historyCrypto. */
@@ -288,6 +313,8 @@ export class Agent implements vscode.Disposable {
   /** profile|model currently in use, to notice when a mode switch changes the model. */
   private selectionKey = '';
   private readonly pathIO?: PathGuardIO;
+  /** LM Studio, or a server on this computer or the local network: its models cost nothing. */
+  private readonly isLocalServer: (profile: ProviderProfile) => boolean;
 
   private busy = false;
   private abort?: AbortController;
@@ -315,11 +342,13 @@ export class Agent implements vscode.Disposable {
     private readonly profiles: ProfileStore,
     private readonly diff: DiffPreview,
     private readonly log: vscode.OutputChannel,
-    options: { pathGuardIO?: PathGuardIO; homeDir?: string; historyDir?: string } = {},
+    options: { pathGuardIO?: PathGuardIO; homeDir?: string; historyDir?: string; isLocalServer?: (profile: ProviderProfile) => boolean } = {},
   ) {
     // The PATH guard reads the Windows registry and rules are read from the home folder; tests inject fakes.
     this.pathIO = options.pathGuardIO ?? (process.platform === 'win32' ? windowsPathIO : undefined);
     this.homeDir = options.homeDir ?? os.homedir();
+    // Tests run their fake "cloud" server on this computer.
+    this.isLocalServer = options.isLocalServer ?? ((p) => p.kind === 'lmstudio' || isLocalUrl(p.baseUrl) || isLanUrl(p.baseUrl));
     const historyDir = options.historyDir ?? (context.globalStorageUri ? path.join(context.globalStorageUri.fsPath, 'history') : undefined);
     this.historyStore = historyDir ? new HistoryStore(historyDir) : undefined;
     this.migrateModelSetup();
@@ -635,10 +664,180 @@ export class Agent implements vscode.Disposable {
     };
   }
 
+  // ------------------------------------------------------------------------------------------
+  // Cost
+
+  /**
+   * A model's price: typed in by the user, published by the provider in its model list, free for LM Studio
+   * and servers on this computer or network, or unknown.
+   */
+  private priceInfo(profileId: string, model: string): { price?: ModelPrice; source: PriceSource; listed?: ModelPrice } {
+    const listed = this.modelCache.get(profileId)?.find((m) => m.id === model)?.price;
+    const custom = this.profiles.price(profileId, model);
+    if (custom) return { price: custom, source: 'custom', listed };
+    if (listed) return { price: listed, source: 'provider', listed };
+    const p = this.profiles.get(profileId);
+    if (p && this.isLocalServer(p)) return { price: { input: 0, output: 0 }, source: 'local' };
+    return { source: 'unknown' };
+  }
+
+  /** Counts one request's tokens against its model. Without a usage report, the tokens are estimated. */
+  private recordUsage(profile: ProviderProfile, model: string, result: ChatResult, promptEstimate: number): void {
+    const usage: TokenUsage = result.usage ?? {
+      promptTokens: Math.max(1, Math.round(promptEstimate)),
+      completionTokens: estimateTextTokens(`${result.content}${result.reasoning}${result.toolCalls.length ? JSON.stringify(result.toolCalls) : ''}`),
+      totalTokens: 0,
+    };
+    const key = usageKey(profile.id, model);
+    this.chatUsage = addUsage(this.chatUsage, key, usage, !result.usage);
+    if (usage.cost !== undefined) this.costReportedBy.add(profile.id);
+    // The provider reported this request's cost: nothing to ask.
+    else void this.askPriceOnce(profile, model).catch((e) => this.log.appendLine(`[cost] ${errorMessage(e)}`));
+  }
+
+  /**
+   * Looks for the model's price (typed in, in the provider's model list, or free because the server is
+   * local) and, when there is none, asks the user once per model, in the chat.
+   */
+  private async askPriceOnce(profile: ProviderProfile, model: string): Promise<void> {
+    const key = usageKey(profile.id, model);
+    if (this.priceAskedNow.has(key) || this.profiles.priceAsked(profile.id, model)) return;
+    this.priceAskedNow.add(key);
+    // Usually already loaded; a fallback provider's list may not be yet.
+    if (!this.modelCache.has(profile.id)) await this.ensureModels(profile);
+    if (this.priceInfo(profile.id, model).source !== 'unknown') {
+      this.postUsage();
+      return;
+    }
+    this.addItem<UiNotice>({
+      type: 'notice',
+      level: 'info',
+      text: `${profile.name} doesn't list a price for ${model}, so this chat's cost can't be worked out. Enter the model's price (from the provider's pricing page) to see it.`,
+      action: { id: `enterPrices|${key}`, label: 'Enter prices' },
+      actions: [
+        { id: `priceFree|${key}`, label: "It's free" },
+        { id: `priceNever|${key}`, label: "Don't ask again" },
+      ],
+    });
+  }
+
+  /** The cost of a chat's usage with today's prices. */
+  private costOf(usage: ChatUsage): CostView {
+    const split = (key: string): [string, string] => {
+      const i = key.indexOf('::');
+      return [key.slice(0, i), key.slice(i + 2)];
+    };
+    const { costCurrency, exchangeRates } = getSettings();
+    const infos = new Map(Object.keys(usage).map((k) => [k, this.priceInfo(...split(k))]));
+    const t = totalCost(usage, (k) => infos.get(k)?.price);
+    const shown = convertAmounts(t.amounts, costCurrency, exchangeRates);
+    const keys = Object.keys(usage);
+    const free = keys.length > 0 && keys.every((k) => infos.get(k)?.source === 'local' && !usage[k].reportedUsd);
+    const lines = keys.map((k) => {
+      const [profileId, model] = split(k);
+      const m = usage[k];
+      const info = infos.get(k)!;
+      const one = totalCost({ [k]: m }, () => info.price);
+      const name = this.profiles.get(profileId)?.name ?? 'removed provider';
+      const tokens = `${fmtTokens(m.inputTokens)} in${m.cachedTokens ? ` (${fmtTokens(m.cachedTokens)} cached)` : ''}, ${fmtTokens(m.outputTokens)} out`;
+      const cost = one.unpriced
+        ? 'no price'
+        : info.source === 'local' && !m.reportedUsd
+          ? 'free'
+          : formatConverted(convertAmounts(one.amounts, costCurrency, exchangeRates));
+      return `${model} (${name}): ${cost}, ${tokens}`;
+    });
+    const missing = keys.find((k) => {
+      const m = usage[k];
+      return m.pricedInput + m.pricedOutput > 0 && !infos.get(k)?.price;
+    });
+    // "~": some token counts were estimated. "≥": some models have no price, so the real total is higher.
+    let text = '';
+    if (t.requests) text = free ? 'Free' : `${t.unpriced ? '≥' : t.estimated ? '~' : ''}${formatConverted(shown)}`;
+    return {
+      text,
+      amount: shown.amount,
+      currency: shown.currency,
+      missingRates: shown.missingRates,
+      requests: t.requests,
+      inputTokens: t.inputTokens,
+      cachedTokens: t.cachedTokens,
+      outputTokens: t.outputTokens,
+      estimated: t.estimated,
+      unpriced: t.unpriced,
+      free,
+      details: lines.join('\n'),
+      target: missing ? (([profileId, model]) => ({ profileId, model }))(split(missing)) : undefined,
+    };
+  }
+
+  /** The current chat's cost, for the meter. The price editor opens with the model in use unless one has no price. */
+  private costView(): CostView {
+    const view = this.costOf(this.chatUsage);
+    const p = this.currentProfile();
+    if (!view.target && p.model) view.target = { profileId: p.id, model: p.model };
+    return view;
+  }
+
+  /** Price details of one model, for the price editor. */
+  postPriceInfo(profileId: string, model: string): void {
+    const p = this.profiles.get(profileId);
+    if (!p || !model) return;
+    const info = this.priceInfo(profileId, model);
+    this.post({
+      type: 'priceInfo',
+      info: {
+        profileId,
+        profileName: p.name,
+        model,
+        source: info.source,
+        price: info.price,
+        listed: info.listed,
+        reportsCost: this.costReportedBy.has(profileId) || /(^|\.)openrouter\.ai$/i.test(hostOf(p.baseUrl)),
+      },
+    });
+  }
+
+  /** Saves (or, with undefined, removes) the price the user typed in for a model. */
+  async setPrice(profileId: string, model: string, price: ModelPrice | undefined): Promise<void> {
+    if (!this.profiles.get(profileId) || !model) return;
+    const valid = price === undefined ? undefined : parsePrice(price);
+    if (price !== undefined && !valid) {
+      void vscode.window.showWarningMessage('Prices must be numbers of 0 or more.');
+      return;
+    }
+    await this.profiles.setPrice(profileId, model, valid);
+    await this.profiles.setPriceAsked(profileId, model);
+    this.postPriceInfo(profileId, model);
+    this.postUsage();
+    await this.postHistory();
+  }
+
+  /** Buttons of the "no price" notice: "enterPrices|profileId::model" and the like. */
+  private async priceNoticeAction(itemId: string, action: string): Promise<boolean> {
+    const bar = action.indexOf('|');
+    if (bar < 0) return false;
+    const verb = action.slice(0, bar);
+    const key = action.slice(bar + 1);
+    const sep = key.indexOf('::');
+    if (!['enterPrices', 'priceFree', 'priceNever'].includes(verb) || sep < 0) return false;
+    const profileId = key.slice(0, sep);
+    const model = key.slice(sep + 2);
+    if (verb === 'enterPrices') {
+      this.post({ type: 'openPrices', profileId, model });
+      return true;
+    }
+    if (verb === 'priceFree') await this.setPrice(profileId, model, { input: 0, output: 0 });
+    else await this.profiles.setPriceAsked(profileId, model);
+    this.removeItem(itemId);
+    return true;
+  }
+
   private usageView(): UsageView {
     const s = getSettings();
     const ctx = this.contextInfo.contextWindow;
     return {
+      cost: this.costView(),
       promptTokens: this.estimatePrompt(s),
       contextWindow: ctx,
       threshold: s.compactionEnabled ? this.compactionTrigger(ctx, s) / ctx : 1,
@@ -653,6 +852,13 @@ export class Agent implements vscode.Disposable {
     // Switching between Plan and Act may switch the model.
     this.onSelectionChanged();
     void this.reloadProjectContext().then(() => this.postState());
+    // The history list shows costs in the chosen currency.
+    const s = getSettings();
+    const costKey = JSON.stringify([s.costCurrency, s.exchangeRates]);
+    if (costKey !== this.costSettingsKey) {
+      this.costSettingsKey = costKey;
+      void this.postHistory().catch((e) => this.log.appendLine(`[history] ${errorMessage(e)}`));
+    }
     // Only once the chat view has loaded models in this window (no network traffic before it is used).
     if (this.modelsRequested && !this.busy && !this.modelCache.has(this.currentProfile().id)) void this.refreshModels({ quiet: true });
   }
@@ -1173,6 +1379,7 @@ export class Agent implements vscode.Disposable {
     this.title = undefined;
     this.historyDirty = false;
     this.historyDeleted = false;
+    this.chatUsage = {};
   }
 
   /** Title for the history and saved files: what the user typed first. */
@@ -1372,6 +1579,7 @@ export class Agent implements vscode.Disposable {
           : { role: 'assistant', content, reasoning: kept },
       );
 
+      this.recordUsage(profile, model, result, rawEstimate);
       if (result.usage) {
         this.calibration.observe(rawEstimate, result.usage.promptTokens);
         this.lastUsage = { promptTokens: result.usage.promptTokens, historyLength, fixedEstimate: fixed };
@@ -1453,11 +1661,48 @@ export class Agent implements vscode.Disposable {
         this.addNotice('info', 'Action rejected. Tell the agent how to proceed.');
         break;
       }
-      if (steps >= settings.maxToolSteps) {
-        this.addNotice('warning', `Paused after ${steps} tool steps (Max Tool Steps setting). Send "continue" to let the agent keep going.`);
+      // 0 = never pause. Read live, so a change in the Auto-approve panel applies to the running task.
+      const maxSteps = getSettings().maxToolSteps;
+      if (maxSteps > 0 && steps >= maxSteps) {
+        this.addItem<UiNotice>({
+          type: 'notice',
+          level: 'warning',
+          text: `Paused after ${steps} tool steps. You can change this limit, or turn it off, under Auto-approve.`,
+          action: { id: 'continueSteps', label: 'Continue' },
+          actions: [{ id: 'neverPause', label: 'Never pause' }],
+        });
         break;
       }
+      // Messages the user sent meanwhile go to the model with the next request.
+      this.deliverQueuedBetweenSteps();
     }
+  }
+
+  /**
+   * Queued messages reach the model at the next break between tool steps instead of waiting for the whole
+   * task, so the user can steer the agent or ask something while it works. A slash command (and whatever
+   * was queued after it) still waits until the agent is done, since it prepares a turn of its own.
+   */
+  private deliverQueuedBetweenSteps(): void {
+    if (this.queuePaused) return;
+    const taken: Array<{ id: string; text: string; images: SendImage[] }> = [];
+    while (this.queue.length && !parseSlashCommand(this.queue[0].text)) taken.push(this.queue.shift()!);
+    if (!taken.length) return;
+    const texts = taken.map((q) => q.text || (q.images.length ? 'Look at the attached image(s).' : '')).filter(Boolean);
+    this.pushUserMessage(
+      `[The user sent this while you were working. Take it into account (answer it if it is a question), then carry on with the task unless it says otherwise.]\n${texts.join('\n\n')}`,
+      taken.flatMap((q) => q.images.map((i) => ({ name: i.name, dataUrl: i.dataUrl }))),
+    );
+    for (const q of taken) {
+      this.addItem<UiUser>({
+        type: 'user',
+        text: q.text,
+        images: q.images.length ? q.images.map((i) => ({ name: i.name, thumb: i.thumb })) : undefined,
+      });
+    }
+    this.log.appendLine(`[queue] ${taken.length} queued message(s) sent to the model between tool steps.`);
+    this.persist();
+    void this.postState();
   }
 
   private pushUserMessage(text: string, images: ImageAttachment[] = []): void {
@@ -1666,6 +1911,7 @@ export class Agent implements vscode.Disposable {
 
   /** The "Act on this plan" button under a Plan-mode answer. */
   async noticeAction(itemId: string, action: string): Promise<void> {
+    if (await this.priceNoticeAction(itemId, action)) return;
     if (action === 'approveNotes') {
       // The user reviewed the notes file: remember its fingerprint and use it from now on.
       const text = await this.readNotesFileRaw();
@@ -1676,6 +1922,17 @@ export class Agent implements vscode.Disposable {
       await this.approveNotes(text);
       this.notes = text;
       this.updateItem(itemId, { action: undefined, level: 'info', text: `The agent now uses the session notes file (${this.notesLabel()}).` });
+      return;
+    }
+    if (action === 'continueSteps' || action === 'neverPause') {
+      if (this.working) return;
+      if (action === 'neverPause') await updateSetting('maxToolSteps', 0);
+      this.updateItem(itemId, {
+        action: undefined,
+        actions: undefined,
+        text: action === 'neverPause' ? 'The agent no longer pauses after a number of tool steps (Auto-approve).' : 'Continued.',
+      });
+      await this.startTurn('▶ Continue', '[The user let you continue.] Carry on with the task from where you stopped.', []);
       return;
     }
     if (action === 'openTaskWorkspace') {
@@ -2086,7 +2343,7 @@ export class Agent implements vscode.Disposable {
       const outcome = restored
         ? 'It was restored to its previous value.'
         : s.pathGuard === 'restore'
-          ? 'Restoring it failed (the system PATH needs administrator rights); see the "Local AI Agent" output for the previous value.'
+          ? 'Restoring it failed (the system PATH needs administrator rights); see the "AI Code Buddy" output for the previous value.'
           : 'It was not restored (the PATH guard is set to "warn").';
       lines.push(`[PATH guard] ${description} ${outcome} Do not modify the persistent PATH.`);
       this.addNotice('warning', `PATH guard: ${description} ${outcome}`, `Before:\n${c.before?.value ?? '(none)'}\n\nAfter the command:\n${c.after?.value ?? '(none)'}`);
@@ -2124,7 +2381,7 @@ export class Agent implements vscode.Disposable {
     }
     this.updateItem(itemId, { status: 'approval', approvalKind: req.kind, approvalNote: req.note, approvalWarning: req.warning });
     if (!this.isViewVisible()) {
-      void vscode.window.showInformationMessage(`Local AI Agent needs your approval: ${req.note}`, 'Show').then((choice) => {
+      void vscode.window.showInformationMessage(`AI Code Buddy needs your approval: ${req.note}`, 'Show').then((choice) => {
         if (choice) void vscode.commands.executeCommand('localAgent.chatView.focus');
       });
     }
@@ -2275,6 +2532,7 @@ export class Agent implements vscode.Disposable {
               signal,
               onRetry: (info) => this.logRetry(`summary request to ${profile.name}`, info),
             });
+            this.recordUsage(profile, model, r, estimateTextTokens(system) + estimateTextTokens(user));
             return splitReasoning(r.content).content;
           } catch (e) {
             if (!signal.aborted && isContextOverflowError(e)) await this.learnContextLimit(e, profile, false);
@@ -2352,6 +2610,7 @@ export class Agent implements vscode.Disposable {
         signal,
         onRetry: (info) => this.logRetry(`summary request to ${profile.name}`, info),
       });
+      this.recordUsage(profile, profile.model!, r, this.estimatePrompt(s) + estimateTextTokens(instruction));
       const text = splitReasoning(r.content).content.trim();
       if (text.length < 80) {
         this.log.appendLine(`[compact] in-context summary unusable (${r.toolCalls.length ? 'model called a tool' : 'empty or too short'}); using the transcript method`);
@@ -2676,6 +2935,7 @@ export class Agent implements vscode.Disposable {
       plan: this.plan,
       outputs: this.outputs.toJSON(),
       archive: this.archive.toJSON(),
+      costUsage: Object.keys(this.chatUsage).length ? this.chatUsage : undefined,
     };
   }
 
@@ -2709,6 +2969,7 @@ export class Agent implements vscode.Disposable {
     this.plan = data.plan;
     this.outputs = OutputStore.from(data.outputs);
     this.archive = ConversationArchive.from(data.archive);
+    this.chatUsage = parseUsage(data.costUsage);
     if (data.calibration) {
       this.calibration.ratio = new TokenCalibration(data.calibration).ratio;
       this.calibration.samples = data.calibration.samples ?? 1;
@@ -2753,7 +3014,7 @@ export class Agent implements vscode.Disposable {
     await this.queueHistorySave();
     if (this.historyDirty && getSettings().historyMaxEntries > 0 && this.historyStore) {
       void vscode.window.showWarningMessage(
-        'The last chat could not be saved to the chat history (see Output → Local AI Agent). Save it as a file with Save before closing it if you need it.',
+        'The last chat could not be saved to the chat history (see Output > AI Code Buddy). Save it as a file with Save before closing it if you need it.',
       );
     }
   }
@@ -2812,6 +3073,7 @@ export class Agent implements vscode.Disposable {
       profileName: profile.name,
       messages: this.items.filter((i) => i.type === 'user').length,
       tokens: this.estimatePrompt(),
+      costUsage: Object.keys(this.chatUsage).length ? this.chatUsage : undefined,
     };
     // The saved copy already counts as saved (historyBase and historyDirty are part of it); if the write
     // fails, both are put back so the chat is saved again later instead of being treated as saved.
@@ -2868,6 +3130,7 @@ export class Agent implements vscode.Disposable {
         model: m.model,
         messages: m.messages,
         tokens: m.tokens,
+        cost: this.costOf(parseUsage(m.costUsage)).text || undefined,
         current: m.id === this.taskId,
       })),
     );

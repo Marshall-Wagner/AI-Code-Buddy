@@ -2,6 +2,7 @@
 import { SlashCommandInfo } from './agent/slashCommands';
 import { ChatFormat } from './chatExport';
 import { ProviderPreset } from './presets';
+import { ModelPrice, PriceSource } from './pricing';
 import { AgentMode, ContextSource, ModelInfo, ModelSetup, ProviderKind, ProviderProfile } from './types';
 
 export type ToolStatus = 'running' | 'approval' | 'done' | 'error' | 'rejected';
@@ -38,6 +39,8 @@ export interface HistoryEntryView {
   model?: string;
   messages: number;
   tokens?: number;
+  /** Estimated cost with the current prices, e.g. "$0.04". */
+  cost?: string;
   /** The chat currently shown. */
   current: boolean;
 }
@@ -83,11 +86,55 @@ export interface UiNotice {
   details?: string;
   /** A button under the notice (e.g. "Act on this plan"). */
   action?: { id: string; label: string };
+  /** More buttons, shown after `action`. */
+  actions?: Array<{ id: string; label: string }>;
 }
 export type UiItem = UiUser | UiAssistant | UiTool | UiNotice;
 export type AppendField = 'text' | 'reasoning' | 'output';
 
+/** The chat's estimated cost, shown next to the context meter. */
+export interface CostView {
+  /**
+   * "$0.12"; "~$0.12" when some token counts were estimated; "≥$0.12" when some models have no price;
+   * "CN¥12.00 + $0.40" when an exchange rate is missing; "" before the first request.
+   */
+  text: string;
+  /** The total in `currency` (without the amounts that could not be converted). */
+  amount: number;
+  currency: string;
+  /** Currencies whose exchange rate is needed to show one total. */
+  missingRates: string[];
+  requests: number;
+  inputTokens: number;
+  cachedTokens: number;
+  outputTokens: number;
+  estimated: boolean;
+  /** Some models used in the chat have no price yet, so the total leaves them out. */
+  unpriced: boolean;
+  /** Every model used runs on LM Studio or a server on this computer or network. */
+  free: boolean;
+  /** One line per model, for the tooltip. */
+  details: string;
+  /** The model the price editor opens with: one without a price, else the one in use. */
+  target?: { profileId: string; model: string };
+}
+
+/** A model's price, for the price editor. */
+export interface PriceInfoView {
+  profileId: string;
+  profileName: string;
+  model: string;
+  source: PriceSource;
+  /** The price in use (USD per million tokens). */
+  price?: ModelPrice;
+  /** The price in the provider's model list, if it has one. */
+  listed?: ModelPrice;
+  /** The provider reports each request's cost itself (OpenRouter). */
+  reportsCost: boolean;
+}
+
 export interface UsageView {
+  cost: CostView;
   promptTokens: number;
   contextWindow: number;
   /** Fraction of the window at which auto-compaction triggers (1 when disabled). */
@@ -113,6 +160,14 @@ export interface UiSettings {
   /** The user's system prompt (setting localAgent.customInstructions). */
   systemPrompt: string;
   systemPromptMode: 'add' | 'replace';
+  /** Tool steps per message before the agent pauses; 0 = never pause. */
+  maxToolSteps: number;
+  /** Optimizations for small context windows: auto (48K tokens or less), always on, or off. */
+  smallContextMode: 'auto' | 'on' | 'off';
+  /** Currency the chat cost is shown in (ISO 4217 code). */
+  costCurrency: string;
+  /** How much of each currency one US dollar buys. */
+  exchangeRates: Record<string, number>;
 }
 
 export interface StateView {
@@ -189,7 +244,10 @@ export type ToWebview =
   | { type: 'openHistory' }
   | { type: 'icon'; icon: IconView }
   /** A message back into the input box (edited from the queue, or not accepted), with its images. */
-  | { type: 'restoreDraft'; text: string; images: SendImage[] };
+  | { type: 'restoreDraft'; text: string; images: SendImage[] }
+  | { type: 'priceInfo'; info: PriceInfoView }
+  /** Open the price editor for this model (from the "Enter prices" notice). */
+  | { type: 'openPrices'; profileId: string; model: string };
 
 export interface ProfileForm {
   id?: string;
@@ -244,4 +302,7 @@ export type FromWebview =
   | { type: 'removeQueued'; id: string }
   | { type: 'editQueued'; id: string }
   | { type: 'resumeQueue' }
+  | { type: 'getPrice'; profileId: string; model: string }
+  /** price undefined: remove the typed-in price (the provider's price, or none, applies again). */
+  | { type: 'setPrice'; profileId: string; model: string; price?: ModelPrice }
   | { type: 'historyEncryption'; action: 'setup' | 'unlock' | 'lock' | 'change' | 'disable' | 'remember' | 'forget' | 'reset' };

@@ -136,9 +136,40 @@ export function parseOpenAiModelList(json: any): ModelInfo[] {
     if (typeof m.state === 'string') info.loaded = m.state === 'loaded';
     const type = str(m.type);
     if (type) info.type = type;
+    const price = priceFromListing(m);
+    if (price) info.price = price;
     out.push(info);
   }
   return out;
+}
+
+/** A price per token (number or numeric string, as OpenRouter sends it); undefined when missing or invalid. */
+function perToken(v: unknown): number | undefined {
+  const n = typeof v === 'string' && v.trim() ? Number(v) : typeof v === 'number' ? v : NaN;
+  return Number.isFinite(n) && n >= 0 ? n : undefined;
+}
+
+/**
+ * Prices some providers publish in their model list, converted to USD per million tokens:
+ * OpenRouter ("pricing": {"prompt", "completion", "input_cache_read"} per token) and LiteLLM-style gateways
+ * ("input_cost_per_token", "output_cost_per_token", "cache_read_input_token_cost"). Negative or missing
+ * values (OpenRouter uses -1 for "varies") mean no price.
+ */
+export function priceFromListing(m: any): ModelInfo['price'] | undefined {
+  const sources: Array<[unknown, unknown, unknown]> = [
+    [m?.pricing?.prompt, m?.pricing?.completion, m?.pricing?.input_cache_read],
+    [m?.input_cost_per_token, m?.output_cost_per_token, m?.cache_read_input_token_cost],
+    [m?.model_info?.input_cost_per_token, m?.model_info?.output_cost_per_token, m?.model_info?.cache_read_input_token_cost],
+  ];
+  for (const [inRaw, outRaw, cachedRaw] of sources) {
+    const input = perToken(inRaw);
+    const output = perToken(outRaw);
+    if (input === undefined || output === undefined) continue;
+    const cached = perToken(cachedRaw);
+    const perMillion = (x: number) => Math.round(x * 1_000_000 * 1e6) / 1e6;
+    return { input: perMillion(input), output: perMillion(output), cachedInput: cached === undefined ? undefined : perMillion(cached) };
+  }
+  return undefined;
 }
 
 export interface LmStudioModel {
@@ -255,7 +286,7 @@ async function fetchLlamaCppContext(ep: Endpoint, signal?: AbortSignal): Promise
   }
 }
 
-function hostOf(url: string): string {
+export function hostOf(url: string): string {
   try {
     return new URL(url).hostname;
   } catch {

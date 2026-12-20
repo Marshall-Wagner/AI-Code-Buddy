@@ -188,6 +188,59 @@ button.danger-btn {
   font-variant-numeric: tabular-nums;
 }
 
+/* The chat's cost, between the token count and Compact. */
+.cost-btn {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  margin-left: auto;
+  margin-right: 10px;
+  color: var(--vscode-descriptionForeground, var(--vscode-foreground));
+}
+
+.cost-btn.unpriced {
+  color: var(--vscode-editorWarning-foreground, var(--vscode-textLink-foreground));
+}
+
+.price-model {
+  font-weight: 600;
+  word-break: break-all;
+  margin: 2px 0;
+}
+
+.price-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(90px, 1fr));
+  gap: 0 8px;
+}
+
+.price-grid input,
+.price-grid select {
+  width: 100%;
+}
+
+.price-rates {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 4px 0;
+}
+
+.rate-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.rate-row input {
+  width: 90px;
+}
+
+.rate-missing {
+  font-size: 11px;
+  color: var(--vscode-editorWarning-foreground, var(--vscode-descriptionForeground));
+}
+
 .ctx-source {
   font-size: 11px;
   opacity: 0.7;
@@ -620,6 +673,12 @@ button.danger-btn {
   margin-top: 6px;
 }
 
+.notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .approval-warning {
   margin-bottom: 6px;
   padding: 4px 6px;
@@ -844,6 +903,71 @@ button.danger-btn {
   margin-left: auto;
 }
 
+/* Mode picker: its menu opens upward, inside the view (a native drop-down can hang below the window). */
+.mode-picker {
+  position: relative;
+}
+
+.mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--vscode-dropdown-foreground);
+  background: var(--vscode-dropdown-background);
+  border: 1px solid var(--vscode-dropdown-border, transparent);
+}
+
+.mode-btn:hover:not(:disabled) {
+  background: var(--vscode-dropdown-background);
+  border-color: var(--vscode-focusBorder);
+}
+
+.mode-chev {
+  font-size: 9px;
+  opacity: 0.8;
+}
+
+.mode-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 4px);
+  min-width: 220px;
+  z-index: 20;
+  padding: 3px 0;
+  border-radius: 3px;
+  border: 1px solid var(--vscode-editorSuggestWidget-border, var(--vscode-widget-border, transparent));
+  background: var(--vscode-editorSuggestWidget-background, var(--vscode-editorWidget-background));
+  box-shadow: 0 2px 8px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.3));
+}
+
+.mode-opt {
+  display: flex;
+  flex-direction: column;
+  padding: 4px 10px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.mode-opt:hover,
+.mode-opt:focus {
+  outline: none;
+  color: var(--vscode-list-activeSelectionForeground);
+  background: var(--vscode-list-activeSelectionBackground);
+}
+
+.mode-opt[aria-selected='true'] .mode-name::after {
+  content: ' ✓';
+}
+
+.mode-name {
+  font-weight: 600;
+}
+
+.mode-desc {
+  font-size: 11px;
+  opacity: 0.8;
+}
+
 /* ---------- auto-approve (above the input, like Cline) ---------- */
 
 .auto-approve {
@@ -917,6 +1041,22 @@ button.danger-btn {
 .aa-push select {
   margin-left: auto;
   width: auto;
+}
+
+.aa-steps {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.aa-steps input[type='number'] {
+  width: 64px;
+}
+
+.aa-never {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
 }
 
 /* ---------- start screen and chat history ---------- */

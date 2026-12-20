@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { ModelSetup, ProviderProfile } from './types';
+import { ModelPrice, parsePrice, usageKey } from './pricing';
 
 const PROFILES_KEY = 'localAgent.profiles';
 const ACTIVE_KEY = 'localAgent.activeProfile';
@@ -7,6 +8,8 @@ const LEARNED_KEY = 'localAgent.learnedContext';
 const SETUP_KEY = 'localAgent.modelSetup';
 const ONBOARDED_KEY = 'localAgent.onboarded';
 const SECRET_PREFIX = 'localAgent.apiKey.';
+const PRICES_KEY = 'localAgent.prices';
+const PRICE_ASKED_KEY = 'localAgent.priceAsked';
 
 export const DEFAULT_PROFILE: ProviderProfile = {
   id: 'lmstudio-local',
@@ -90,6 +93,9 @@ export class ProfileStore {
     const learned = { ...this.learnedMap() };
     for (const key of Object.keys(learned)) if (key.startsWith(`${id}::`)) delete learned[key];
     await this.state.update(LEARNED_KEY, learned);
+    const prices = { ...(this.state.get<Record<string, unknown>>(PRICES_KEY) ?? {}) };
+    for (const key of Object.keys(prices)) if (key.startsWith(`${id}::`)) delete prices[key];
+    await this.state.update(PRICES_KEY, prices);
     // Forget model choices that pointed at the deleted profile.
     const setup = this.modelSetup();
     if (setup.act?.profileId === id) setup.act = undefined;
@@ -120,6 +126,31 @@ export class ProfileStore {
   learnedContext(profileId: string, model: string): number | undefined {
     const v = this.learnedMap()[`${profileId}::${model}`];
     return typeof v === 'number' && v > 0 ? v : undefined;
+  }
+
+  /** The price the user typed in for a model of this profile (USD per million tokens). */
+  price(profileId: string, model: string): ModelPrice | undefined {
+    const map = this.state.get<Record<string, unknown>>(PRICES_KEY) ?? {};
+    return parsePrice(map[usageKey(profileId, model)]);
+  }
+
+  async setPrice(profileId: string, model: string, price: ModelPrice | undefined): Promise<void> {
+    const map = { ...(this.state.get<Record<string, unknown>>(PRICES_KEY) ?? {}) };
+    const key = usageKey(profileId, model);
+    if (price) map[key] = price;
+    else delete map[key];
+    await this.state.update(PRICES_KEY, map);
+  }
+
+  /** The user was already asked for this model's price (and answered or chose "Don't ask again"). */
+  priceAsked(profileId: string, model: string): boolean {
+    return (this.state.get<string[]>(PRICE_ASKED_KEY) ?? []).includes(usageKey(profileId, model));
+  }
+
+  async setPriceAsked(profileId: string, model: string): Promise<void> {
+    const list = this.state.get<string[]>(PRICE_ASKED_KEY) ?? [];
+    const key = usageKey(profileId, model);
+    if (!list.includes(key)) await this.state.update(PRICE_ASKED_KEY, [...list, key]);
   }
 
   async setLearnedContext(profileId: string, model: string, value: number | undefined): Promise<void> {

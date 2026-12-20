@@ -1,4 +1,4 @@
-# Local AI Agent
+# AI Code Buddy
 
 A coding agent for VS Code and VSCodium, in the style of Cline. It works with LM Studio and any server that speaks the OpenAI API, whether that server runs on your own machine, on another computer on your network, or in the cloud (OpenAI, DeepSeek, Z.ai, OpenRouter, vLLM, llama.cpp, Ollama and others).
 
@@ -10,21 +10,24 @@ What it does:
 - Detect each model's context window and compact the conversation before it fills up
 - Make small context windows (around 32K) usable with output offloading, file outlines and summaries
 - Keep a chat history, optionally encrypted with a passphrase
+- Estimate what each chat costs, in the currency you choose, with prices from the provider or ones you enter
 - Handle images for vision models, slash commands such as /code-review and /fix, and saving chats as Markdown or JSON
 - Store API keys in VS Code's secret storage, never in settings files
 
 ## Install
 
-Download local-ai-agent-0.6.1.vsix from the Releases page and install it:
+Download ai-code-buddy-0.8.0.vsix from the Releases page and install it:
 
-    codium --install-extension local-ai-agent-0.6.1.vsix   # or: code --install-extension ...
+    codium --install-extension ai-code-buddy-0.8.0.vsix   # or: code --install-extension ...
 
 Then reload every open window with Developer: Reload Window.
+
+Until version 0.6.1 the extension was called Local AI Agent. Its internal ID is still local.local-ai-agent and its settings are still named localAgent.\*, so an upgrade keeps your connections, API keys, settings and chats.
 
 To build it yourself:
 
     npm install
-    npm run package    # writes releases/local-ai-agent-VERSION.vsix
+    npm run package    # writes releases/ai-code-buddy-VERSION.vsix
 
 Press F5 in this folder to run a development copy, and run npm test for the tests.
 
@@ -36,11 +39,11 @@ The first time you open the panel, a setup wizard takes you through three steps:
 2. Choose models. Pick the Act model, and optionally a different Plan model and a fallback model (see below). "Add another provider" lets each role use a different provider, for example a cloud model for planning and a local one for the work.
 3. Chats and system prompt. Set the folder and file name pattern for saved chats, turn on auto-save if you like, and optionally add a system prompt or encrypt the chat history.
 
-You can run the wizard again from the settings panel (⚙) or with the command "Local AI Agent: Setup Wizard".
+You can run the wizard again from the settings panel (⚙) or with the command "AI Code Buddy: Setup Wizard".
 
 ## Connecting to a server
 
-Open the Local AI Agent view in the activity bar and click ⚙.
+Open the AI Code Buddy view in the activity bar and click ⚙.
 
 | Field | LM Studio | OpenAI-compatible |
 |---|---|---|
@@ -66,7 +69,7 @@ The first LM Studio connection you save replaces the built-in "LM Studio (local)
 
 Network failures are retried automatically. Model lists are requested up to three times if the connection drops, is refused or doesn't answer within 10 seconds, and 502, 503 and 504 responses (LM Studio sends these while it loads a model) are retried as well. A chat request is sent again, up to three times, if the connection drops before the server starts answering. Once a reply is streaming, nothing is resent. If the server can't be reached at all, the model list is fetched again in the background after 10 seconds, 30 seconds, one minute and two minutes. When localhost fails, 127.0.0.1 is tried, which gets around a common IPv4/IPv6 problem on Windows.
 
-Retries and errors are logged under Output > Local AI Agent. In the setup wizard, a model list that failed to load has a "Try again" link.
+Retries and errors are logged under Output > AI Code Buddy. In the setup wizard, a model list that failed to load has a "Try again" link.
 
 ### Cloud providers
 
@@ -85,7 +88,7 @@ Claude Pro and Max subscriptions can't be used here, because Anthropic doesn't a
 
 ## Modes
 
-Switch modes with the selector under the input box, or type /plan or /act, optionally followed by a message.
+Switch modes with the mode button under the input box, which opens a small menu above it, or type /plan or /act, optionally followed by a message.
 
 | Mode | What the model can do | Model used |
 |---|---|---|
@@ -136,7 +139,7 @@ If the server still says the prompt is too long, the agent learns the real limit
 
 ### Small context windows
 
-With a 32K window, file contents and command output fill most of the space. These extra measures switch on automatically for windows of 48K tokens or less (localAgent.smallContextMode: auto, on or off):
+With a 32K window, file contents and command output fill most of the space. These extra measures switch on automatically for windows of 48K tokens or less. You can set them to Auto, Always on or Off in the settings panel (⚙) under Context management, or with localAgent.smallContextMode (Small Context Mode in VS Code's settings). The line under the context meter says "small-context mode" while they're active.
 
 - Long command, search and listing output is replaced by a short excerpt with line numbers: the first and last lines, plus any line that looks like an error. The full output is kept aside, and the model can read parts of it with read_output. The chat still shows all of it.
 - Reading a large file returns an outline of its functions and classes with line numbers, and the model then reads only the parts it needs. find_symbol finds definitions through VS Code's symbol search.
@@ -197,6 +200,9 @@ The Auto-approve bar above the input box shows what runs without asking. Click i
 | Execute commands | Running commands |
 | Fetch web content | Downloading web pages |
 | Git push / GitHub | Ask every time (the default), auto-approve or block, independently of Execute commands |
+| Pause after N tool steps | How many tool steps the agent takes for one message before it pauses (25 by default). Tick Never pause to let it run until the task is done. |
+
+When the agent pauses at that limit, the notice has two buttons: Continue keeps going, and Never pause turns the limit off and keeps going.
 
 The Git push / GitHub setting covers git push and GitHub CLI commands that change something, such as gh pr create, gh release create, gh repo delete, gh issue comment, gh workflow run, and gh api calls that write. Commands are parsed, so a push is caught inside a longer command line (git commit -m x && git push), behind wrappers such as sudo or timeout, through cmd /c, pwsh -Command or bash -c, and when git is called by its full path. Text inside quoted arguments, as in git commit -m "fix git push", isn't mistaken for a command. With Block, the command isn't run and the model is told to leave publishing to you.
 
@@ -208,7 +214,7 @@ Some things always ask, regardless of these settings: files outside the workspac
 
 Each chat is saved to the history after every reply, together with the folder or workspace it was started in.
 
-- The start screen shows your three most recent chats. "View all", the clock icon at the top of the view or the command "Local AI Agent: Chat History" opens the full list, with search and a filter for the current workspace.
+- The start screen shows your three most recent chats. "View all", the clock icon at the top of the view or the command "AI Code Buddy: Chat History" opens the full list, with search and a filter for the current workspace.
 - Click a chat to continue it in this window. If it belongs to another workspace, a note reminds you that file paths and commands now refer to the folder open here.
 - "Open workspace" opens the chat's folder, in a new window if this one already has a folder open, and continues the chat there. It's greyed out if the folder no longer exists. To make this work, the extension starts with every window, but it doesn't contact any server until you open its view.
 - Deleting a chat takes two clicks. "Delete all chats…" keeps the chat you have open. If you delete the open chat, it stays on screen and only goes back into the history if you continue it.
@@ -238,9 +244,36 @@ With "Automatically save this chat after every reply" turned on, each chat gets 
 
 ## More features
 
+### Cost estimate
+
+The cost of the current chat shows next to the token count above the chat, for example $0.12. Hover over it to see each model's share and token counts, and click it to see or change the prices. The history list shows each saved chat's cost as well.
+
+A model's price comes from the first of these that has one:
+
+1. Prices you entered yourself, under Model prices in the settings panel.
+2. The price the provider lists for the model. OpenRouter and LiteLLM servers include prices in their model list. OpenAI, DeepSeek and Z.ai don't.
+3. Free, for LM Studio and other servers on your computer or local network.
+
+If none of these has a price, the chat tells you so the first time you use the model and offers three choices: Enter prices, It's free, or Don't ask again. You copy the numbers from the provider's pricing page. Prices are per million tokens, or per thousand if you switch the unit, with separate fields for input, cached input and output. Cached input is optional and defaults to the input price.
+
+#### Currencies
+
+Each model's prices can be in any currency: pick it next to the price fields, for example CNY for a provider that bills in yuan or JPY for one that bills in yen. Prices from provider model lists and costs reported by OpenRouter are in US dollars.
+
+"Show costs in" sets the currency for the cost next to the token count and in the history list. When prices and the display use different currencies, the extension needs an exchange rate, entered as how much of each currency one US dollar buys (1 USD = 7.1 CNY). The panel shows a field for each rate it needs. Until a rate is set, the amounts are shown side by side, such as CN¥12.00 + $0.40. A chat priced in one currency and shown in that same currency needs no rate. Rates aren't fetched from the internet, so update them now and then. The settings are localAgent.costCurrency and localAgent.exchangeRates.
+
+Some things to know:
+
+- The estimate uses the token counts the server reports. Where a server reports no usage, the tokens are estimated and the cost starts with ~.
+- When the server reports the cost of each reply itself, as OpenRouter does, that amount is used as is.
+- A ≥ in front of the cost means some tokens came from a model without a price and aren't counted, so the real cost is higher.
+- Chats store token counts rather than amounts of money, so entering or changing a price or an exchange rate also updates the cost of earlier chats.
+- Prices are kept on this computer with your connection profiles and are removed when you delete the profile.
+- It's an estimate. Your provider's bill is what counts, since discounts, free tiers, minimum charges and price changes aren't included.
+
 ### Queueing messages
 
-You can keep typing while the agent works. The Send button changes to Queue, and queued messages run in order once the agent is done, slash commands included. Click a queued message to move it back into the input box, images and all, to edit it, or click ✕ to remove it. The queue holds up to 20 messages, and anything beyond that goes back into the input box.
+You can keep typing while the agent works. The Send button changes to Queue. A queued message reaches the agent after its current step, together with the results of the tools it just ran, so you can steer it or ask a question in the middle of a task without stopping it. Slash commands wait until the agent is done, and so does anything queued after one; they then run in order. Click a queued message to move it back into the input box, images and all, to edit it, or click ✕ to remove it. The queue holds up to 20 messages, and anything beyond that goes back into the input box.
 
 Stop and errors pause the queue, and so does a message that can't run yet, for example when no model is selected. Resume, or sending a new message, picks it up again. New task and opening another chat clear the queue, while a queued /new keeps the messages after it for the new chat. While a slash command such as /code-review prepares its prompt, the agent counts as busy, so other messages are queued and Stop works.
 
@@ -280,7 +313,7 @@ Type / in the input box to see the list.
 
 ## Settings
 
-All settings are under localAgent.\* (Settings > Extensions > Local AI Agent). They cover the mode, compaction, the default context window, output tokens, temperature, auto-approve, the diff preview, error checks after edits, the Windows PATH guard, tool step and command limits, the command shell, saving chats, the history size, the system prompt and the icon. The models for Plan, Act and the fallback are stored with your connection profiles and are changed in the setup wizard.
+All settings are under localAgent.\* (Settings > Extensions > AI Code Buddy). They cover the mode, compaction, the default context window, output tokens, temperature, auto-approve, the diff preview, error checks after edits, the Windows PATH guard, tool step and command limits, the command shell, saving chats, the history size, the system prompt and the icon. The models for Plan, Act and the fallback are stored with your connection profiles and are changed in the setup wizard.
 
 ## Limitations
 

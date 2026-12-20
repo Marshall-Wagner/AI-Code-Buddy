@@ -6,7 +6,7 @@ import { ProfileStore } from './profiles';
 import { ChatViewProvider } from './webview/chatViewProvider';
 
 export function activate(context: vscode.ExtensionContext): void {
-  const log = vscode.window.createOutputChannel('Local AI Agent');
+  const log = vscode.window.createOutputChannel('AI Code Buddy');
   const profiles = new ProfileStore(context.globalState, context.secrets);
   const diff = new DiffPreview();
   const agent = new Agent(context, profiles, diff, log);
@@ -77,7 +77,7 @@ function warnIfSettingsAreStale(log: vscode.OutputChannel): void {
   if (probe?.defaultValue !== undefined) return;
   log.appendLine('[update] This window does not know the settings of the installed version yet. Reload the window to finish the update.');
   void vscode.window
-    .showWarningMessage('Local AI Agent was updated. Reload the window to finish the update; until then new settings cannot be saved.', 'Reload Window')
+    .showWarningMessage('AI Code Buddy was updated. Reload the window to finish the update; until then new settings cannot be saved.', 'Reload Window')
     .then((choice) => {
       if (choice) void vscode.commands.executeCommand('workbench.action.reloadWindow');
     });

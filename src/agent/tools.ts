@@ -665,7 +665,7 @@ async function writeFileTool(args: Record<string, unknown>, ctx: ToolContext): P
       target: vscode.Uri.file(t.abs),
       original,
       proposed: content,
-      title: `${path.basename(t.abs)}: ${exists ? 'proposed changes' : 'new file'} (Local AI Agent)`,
+      title: `${path.basename(t.abs)}: ${exists ? 'proposed changes' : 'new file'} (AI Code Buddy)`,
     },
   });
   if (!approval.approved) return rejected('write', approval);
@@ -718,7 +718,7 @@ async function replaceInFileTool(args: Record<string, unknown>, ctx: ToolContext
     kind: 'write',
     note: `Edit ${t.rel}`,
     outsideWorkspace: !t.inside,
-    diff: { target: vscode.Uri.file(t.abs), original, proposed: updated, title: `${path.basename(t.abs)}: proposed edit (Local AI Agent)` },
+    diff: { target: vscode.Uri.file(t.abs), original, proposed: updated, title: `${path.basename(t.abs)}: proposed edit (AI Code Buddy)` },
   });
   if (!approval.approved) return rejected('write', approval);
   await writeText(t.abs, updated);

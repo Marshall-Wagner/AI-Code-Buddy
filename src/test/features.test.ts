@@ -15,6 +15,9 @@ import { DEFAULT_FILE_NAME_TEMPLATE, suggestFileBase } from '../chatExport';
 import { customIconSvg, ICON_PRESETS, parseIconChoice, robotIconSvg } from '../icon';
 import { buildSystemPrompt } from '../agent/systemPrompt';
 import { changePassphrase, cipherFromStoredKey, createEncryption, HistoryLockedError, unlockEncryption, WrongPassphraseError } from '../historyCrypto';
+import { addUsage, convertAmounts, formatConverted, formatMoney, formatUsd, parseCurrency, parsePrice, parseRates, parseUsage, tokensCost, totalCost, usageKey } from '../pricing';
+import { priceFromListing } from '../api/discovery';
+import { toUsage } from '../api/client';
 
 test('git push and GitHub changes are recognized; reading commands are not', () => {
   const pushes: Array<[string, string]> = [
@@ -453,4 +456,124 @@ test('icon presets are distinct SVGs inside the 24×24 box; custom images are ch
   assert.throws(() => customIconSvg(Buffer.from('hello'), '.svg'), /not an SVG/);
   assert.throws(() => customIconSvg(png, '.bmp'), /Use an SVG/);
   assert.throws(() => customIconSvg(Buffer.alloc(600 * 1024), '.png'), /larger than 512 KB/);
+});
+
+test('pricing: usage reports, listed prices, totals with cached tokens and reported costs, money formatting', () => {
+  // Usage reports: OpenAI cached tokens, DeepSeek cache hits, OpenRouter's cost; nonsense is ignored.
+  assert.deepEqual(toUsage({ prompt_tokens: 1000, completion_tokens: 50, prompt_tokens_details: { cached_tokens: 400 } }), {
+    promptTokens: 1000,
+    completionTokens: 50,
+    totalTokens: 1050,
+    cachedTokens: 400,
+  });
+  assert.equal(toUsage({ prompt_tokens: 100, completion_tokens: 5, prompt_cache_hit_tokens: 900 })?.cachedTokens, 100, 'capped at the prompt');
+  assert.equal(toUsage({ prompt_tokens: 100, completion_tokens: 5, cost: 0.0021 })?.cost, 0.0021);
+  assert.equal(toUsage({ prompt_tokens: 100, completion_tokens: 5, cost: -1 })?.cost, undefined);
+  assert.equal(toUsage({ prompt_tokens: 0 }), undefined);
+
+  // Listed prices: OpenRouter (USD per token, as strings) and LiteLLM; -1 or missing means "no price".
+  assert.deepEqual(priceFromListing({ pricing: { prompt: '0.000003', completion: '0.000015', input_cache_read: '0.0000003' } }), {
+    input: 3,
+    output: 15,
+    cachedInput: 0.3,
+  });
+  assert.deepEqual(priceFromListing({ model_info: { input_cost_per_token: 1e-7, output_cost_per_token: 4e-7 } }), { input: 0.1, output: 0.4, cachedInput: undefined });
+  assert.deepEqual(priceFromListing({ pricing: { prompt: '0', completion: '0' } }), { input: 0, output: 0, cachedInput: undefined });
+  assert.equal(priceFromListing({ pricing: { prompt: '-1', completion: '-1' } }), undefined);
+  assert.equal(priceFromListing({ id: 'gpt-4o' }), undefined);
+
+  // Typed prices: numbers of 0 or more.
+  assert.deepEqual(parsePrice({ input: 2, output: 8, cachedInput: 0.5 }), { input: 2, output: 8, cachedInput: 0.5 });
+  assert.equal(parsePrice({ input: -2, output: 8 }), undefined);
+  assert.equal(parsePrice({ input: 2 }), undefined);
+  assert.equal(parsePrice('2'), undefined);
+  assert.equal(parsePrice({ input: 1, output: 1, cachedInput: 'x' })?.cachedInput, undefined);
+
+  // Totals: cached tokens at the cached price; reported costs as reported; models without a price flagged.
+  const a = usageKey('cloud', 'big-model');
+  const b = usageKey('other', 'mystery');
+  let chat = addUsage({}, a, { promptTokens: 1_000_000, completionTokens: 100_000, totalTokens: 0, cachedTokens: 400_000 }, false);
+  chat = addUsage(chat, a, { promptTokens: 500, completionTokens: 500, totalTokens: 0, cost: 0.25 }, false);
+  const price = { input: 2, output: 10, cachedInput: 0.5 };
+  // 600k × $2 + 400k × $0.50 + 100k × $10 = 1.2 + 0.2 + 1.0, plus the reported 0.25.
+  let t = totalCost(chat, () => price);
+  assert.ok(Math.abs(t.amounts.USD - 2.65) < 1e-9, String(t.amounts.USD));
+  assert.equal(t.requests, 2);
+  assert.equal(t.cachedTokens, 400_000);
+  assert.ok(!t.unpriced && !t.estimated);
+  assert.ok(Math.abs(tokensCost(1_000_000, 0, 0, { input: 2, output: 10 }) - 2) < 1e-12, 'no cached price: the input price');
+  chat = addUsage(chat, b, { promptTokens: 10, completionTokens: 10, totalTokens: 0 }, true);
+  t = totalCost(chat, (k) => (k === a ? price : undefined));
+  assert.ok(t.unpriced && t.estimated);
+  assert.ok(Math.abs(t.amounts.USD - 2.65) < 1e-9);
+  // A model whose every request had a reported cost needs no price.
+  assert.ok(!totalCost(addUsage({}, b, { promptTokens: 10, completionTokens: 1, totalTokens: 0, cost: 0 }, false), () => undefined).unpriced);
+
+  // Stored usage is checked when it is read back.
+  assert.deepEqual(parseUsage(JSON.parse(JSON.stringify(chat))), chat);
+  assert.deepEqual(parseUsage({ 'no-separator': { requests: 1 } }), {});
+  assert.equal(parseUsage({ 'p::m': { requests: -3, inputTokens: 'x' } })['p::m'].requests, 0);
+  assert.deepEqual(parseUsage('junk'), {});
+
+  assert.equal(formatUsd(0), '$0.00');
+  assert.equal(formatUsd(0.004213), '$0.0042');
+  assert.equal(formatUsd(0.00000123), '<$0.0001');
+  assert.equal(formatUsd(1.234), '$1.23');
+  assert.equal(formatUsd(12345.6), '$12,346');
+});
+
+test('currencies: prices in any currency, totals per currency, conversion with the user\'s exchange rates, formatting', () => {
+  // Codes and rates are checked; US dollars are the default and are not stored with a price.
+  assert.equal(parseCurrency(' cny '), 'CNY');
+  assert.equal(parseCurrency('yuan'), undefined);
+  assert.equal(parseCurrency(5), undefined);
+  assert.deepEqual(parseRates({ cny: 7.1, JPY: 150, EUR: 0, GBP: -1, XX: 3, USD: 2, KRW: 'x' }), { CNY: 7.1, JPY: 150 });
+  assert.deepEqual(parseRates([1, 2]), {});
+  assert.deepEqual(parsePrice({ input: 2, output: 8, currency: 'cny' }), { input: 2, output: 8, currency: 'CNY' });
+  assert.equal(parsePrice({ input: 2, output: 8, currency: 'USD' })?.currency, undefined);
+  assert.equal(parsePrice({ input: 2, output: 8, currency: 'dollars' }), undefined);
+
+  // One model priced in yuan, one with a US-dollar price, and a cost OpenRouter reported in US dollars.
+  const cny = usageKey('deepseek-cn', 'deepseek-chat');
+  const usd = usageKey('openrouter', 'some-model');
+  let chat = addUsage({}, cny, { promptTokens: 1_000_000, completionTokens: 1_000_000, totalTokens: 0 }, false);
+  chat = addUsage(chat, usd, { promptTokens: 1_000_000, completionTokens: 0, totalTokens: 0 }, false);
+  chat = addUsage(chat, usd, { promptTokens: 10, completionTokens: 10, totalTokens: 0, cost: 0.5 }, false);
+  const prices: Record<string, { input: number; output: number; currency?: string }> = {
+    [cny]: { input: 2, output: 8, currency: 'CNY' }, // ¥2 + ¥8
+    [usd]: { input: 1, output: 4 }, // $1
+  };
+  const t = totalCost(chat, (k) => prices[k]);
+  assert.deepEqual(t.amounts, { CNY: 10, USD: 1.5 });
+
+  // Without rates the amounts are shown side by side, and the missing rate is named.
+  let c = convertAmounts(t.amounts, 'CNY', {});
+  assert.equal(c.amount, 10);
+  assert.deepEqual(c.unconverted, { USD: 1.5 });
+  assert.deepEqual(c.missingRates, ['CNY']);
+  assert.equal(formatConverted(c), 'CN¥10.00 + $1.50');
+  // With 1 USD = 7 CNY: one total in yuan…
+  c = convertAmounts(t.amounts, 'CNY', { CNY: 7 });
+  assert.ok(Math.abs(c.amount - 20.5) < 1e-9);
+  assert.deepEqual(c.missingRates, []);
+  assert.equal(formatConverted(c), 'CN¥20.50');
+  // …or in US dollars, or in yen (via the dollar, so both rates are needed).
+  assert.equal(formatConverted(convertAmounts(t.amounts, 'USD', { CNY: 8 })), '$2.75');
+  c = convertAmounts(t.amounts, 'JPY', { CNY: 8 });
+  assert.deepEqual(c.missingRates, ['JPY']);
+  assert.equal(formatConverted(convertAmounts(t.amounts, 'JPY', { CNY: 8, JPY: 150 })), '¥413');
+  // A chat priced only in yuan and shown in yuan needs no rate at all; free models need none either.
+  assert.deepEqual(convertAmounts({ CNY: 3 }, 'CNY', {}).missingRates, []);
+  assert.deepEqual(convertAmounts({ USD: 0 }, 'EUR', {}), { currency: 'EUR', amount: 0, unconverted: {}, missingRates: [] });
+  assert.equal(formatConverted(convertAmounts({ USD: 0 }, 'EUR', {})), '€0.00');
+
+  // Formatting follows each currency's usual decimals; small amounts keep two significant digits.
+  assert.equal(formatMoney(8.5, 'CNY'), 'CN¥8.50');
+  assert.equal(formatMoney(63.4, 'JPY'), '¥63');
+  assert.equal(formatMoney(0.6, 'JPY'), '¥0.6');
+  assert.equal(formatMoney(0.001, 'JPY'), '<¥0.01');
+  assert.equal(formatMoney(1234.5, 'EUR'), '€1,235');
+  assert.equal(formatMoney(1500, 'KRW'), '₩1,500');
+  assert.equal(formatMoney(0.0042, 'GBP'), '£0.0042');
+  assert.equal(formatMoney(2, 'usd'), '$2.00');
 });

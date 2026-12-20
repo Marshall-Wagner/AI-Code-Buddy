@@ -1,5 +1,5 @@
 // @ts-check
-/* Chat view for Local AI Agent. Talks to the extension host via postMessage. */
+/* Chat view for AI Code Buddy. Talks to the extension host via postMessage. */
 (function () {
   // @ts-ignore - provided by VS Code
   const vscode = acquireVsCodeApi();
@@ -47,7 +47,27 @@
     messages: $('messages'),
     emptyState: $('emptyState'),
     input: $('input'),
-    modeSelect: $('modeSelect'),
+    modeBtn: $('modeBtn'),
+    modeLabel: $('modeLabel'),
+    modeMenu: $('modeMenu'),
+    costBtn: $('costBtn'),
+    stSmall: $('stSmall'),
+    stSmallHint: $('stSmallHint'),
+    priceSection: $('priceSection'),
+    prModel: $('prModel'),
+    prSource: $('prSource'),
+    prIn: $('prIn'),
+    prCached: $('prCached'),
+    prOut: $('prOut'),
+    prUnit: $('prUnit'),
+    prCurrency: $('prCurrency'),
+    prDisplay: $('prDisplay'),
+    prRates: $('prRates'),
+    prRatesHint: $('prRatesHint'),
+    prSave: $('prSave'),
+    prFree: $('prFree'),
+    prClear: $('prClear'),
+    prStatus: $('prStatus'),
     newTaskBtn: $('newTaskBtn'),
     sendBtn: $('sendBtn'),
     stopBtn: $('stopBtn'),
@@ -111,6 +131,8 @@
     aaSummary: $('aaSummary'),
     aaWeb: $('aaWeb'),
     aaPush: $('aaPush'),
+    aaSteps: $('aaSteps'),
+    aaNoLimit: $('aaNoLimit'),
     // History
     historyPanel: $('historyPanel'),
     closeHistory: $('closeHistory'),
@@ -522,15 +544,21 @@
           escapeHtml(item.text).replace(/\n/g, '<br>') +
           '</div>' +
           (item.details ? '<details><summary>Details</summary><div class="md">' + renderMarkdown(item.details) + '</div></details>' : '');
-        if (item.action) {
-          const button = document.createElement('button');
-          button.className = 'notice-action';
-          button.textContent = item.action.label;
-          button.addEventListener('click', () => {
-            button.disabled = true;
-            post({ type: 'noticeAction', id: item.id, action: item.action.id });
-          });
-          node.appendChild(button);
+        const actions = [...(item.action ? [item.action] : []), ...(item.actions || [])];
+        if (actions.length) {
+          const row = document.createElement('div');
+          row.className = 'notice-actions';
+          for (const action of actions) {
+            const button = document.createElement('button');
+            button.className = 'notice-action' + (action === actions[0] ? '' : ' secondary');
+            button.textContent = action.label;
+            button.addEventListener('click', () => {
+              for (const b of row.querySelectorAll('button')) /** @type {HTMLButtonElement} */ (b).disabled = true;
+              post({ type: 'noticeAction', id: item.id, action: action.id });
+            });
+            row.appendChild(button);
+          }
+          node.appendChild(row);
         }
         break;
       }
@@ -714,18 +742,25 @@
 
     // Settings controls
     const s = state.settings;
-    ui.modeSelect.value = s.mode;
+    setModeLabel(s.mode);
     ui.aaRead.checked = s.autoApproveReads;
     ui.aaWrite.checked = s.autoApproveWrites;
     ui.aaCmd.checked = s.autoApproveCommands;
     ui.aaWeb.checked = !!s.autoApproveWeb;
     ui.aaPush.value = s.autoApproveGitPush || 'ask';
+    const steps = typeof s.maxToolSteps === 'number' ? s.maxToolSteps : 25;
+    ui.aaNoLimit.checked = steps === 0;
+    ui.aaSteps.disabled = steps === 0;
+    if (!isFocused(ui.aaSteps)) ui.aaSteps.value = steps === 0 ? '' : String(steps);
+    ui.aaSteps.placeholder = steps === 0 ? 'no limit' : '';
     renderAutoApproveSummary();
     ui.stCompact.checked = s.compactionEnabled;
     if (!isFocused(ui.stThreshold)) ui.stThreshold.value = String(Math.round(s.compactionThreshold * 100));
     ui.stThresholdVal.textContent = ui.stThreshold.value;
     if (!isFocused(ui.stDefaultCtx)) ui.stDefaultCtx.value = String(s.defaultContextWindow);
     if (!isFocused(ui.stMaxOut)) ui.stMaxOut.value = String(s.maxOutputTokens);
+    ui.stSmall.value = s.smallContextMode || 'auto';
+    if (!isFocused(ui.prDisplay)) setCurrencyOptions(ui.prDisplay, s.costCurrency || 'USD');
     // The system prompt box keeps unsaved typing.
     if (!promptDirty) {
       ui.stPrompt.value = s.systemPrompt || '';
@@ -737,9 +772,9 @@
         : 'Sent with every request. Environment details, project rules and context-management notes are always included.';
 
     // Busy state
-    // While busy, Send queues the message (it runs when the agent is done).
+    // While busy, Send queues the message: it reaches the model after the current tool step.
     ui.sendBtn.textContent = state.busy ? 'Queue' : 'Send';
-    ui.sendBtn.title = state.busy ? 'Queue this message: it is sent when the agent finishes' : 'Send (Enter)';
+    ui.sendBtn.title = state.busy ? 'Queue this message: the agent gets it after its current step' : 'Send (Enter)';
     ui.stopBtn.hidden = !state.busy;
     ui.compactBtn.disabled = state.busy;
     renderQueued();
@@ -751,6 +786,11 @@
         fillForm(p, false);
       } else {
         updateFormHints();
+      }
+      // The price editor follows the model in use unless it was opened for a particular model.
+      const t = defaultPriceTarget();
+      if (priceFollowsModel && t && (!priceTarget || t.profileId !== priceTarget.profileId || t.model !== priceTarget.model)) {
+        loadPrice(t.profileId, t.model);
       }
     }
     renderUsage();
@@ -814,10 +854,291 @@
     ui.meter.classList.toggle('warn', ratio >= u.threshold * 0.75 && ratio < u.threshold);
     ui.meter.classList.toggle('danger', ratio >= u.threshold);
     ui.ctxLabel.textContent = '~' + fmt(u.promptTokens) + ' / ' + fmt(u.contextWindow) + ' tokens (' + Math.round(ratio * 100) + '%)';
+    const small = smallContextActive();
     ui.ctxSource.textContent =
-      (/** @type {any} */ (SOURCE_LABELS)[u.source] || '') + (u.compactions ? ' · compacted ' + u.compactions + '×' : '');
+      (/** @type {any} */ (SOURCE_LABELS)[u.source] || '') + (u.compactions ? ' · compacted ' + u.compactions + '×' : '') + (small ? ' · small-context mode' : '');
+    ui.stSmallHint.textContent =
+      (small ? 'Active now' : 'Not active') +
+      ' (context window ' + fmt(u.contextWindow) + ' tokens). When active, long tool output is cut to an excerpt the agent can fetch in full, large files come back as an outline, older tool output is hidden during compaction, and tool descriptions are shorter.';
     ui.contextBox.title =
       u.description + '\n' + (u.autoCompact ? 'Auto-compaction starts at ' + Math.round(u.threshold * 100) + '% of the window.' : 'Auto-compaction is off.');
+    renderCost(u.cost);
+  }
+
+  /** The small context optimizations apply to the current model (same rule as the extension: 48K or less). */
+  function smallContextActive() {
+    if (!state) return false;
+    const mode = state.settings.smallContextMode || 'auto';
+    return mode === 'on' || (mode === 'auto' && state.usage.contextWindow > 0 && state.usage.contextWindow <= 49152);
+  }
+
+  // ---------- cost ----------
+
+  /** The chat's estimated cost next to the context meter. @param {any} c */
+  function renderCost(c) {
+    if (!c || !c.text) {
+      ui.costBtn.hidden = true;
+      return;
+    }
+    ui.costBtn.hidden = false;
+    ui.costBtn.textContent = c.text;
+    ui.costBtn.classList.toggle('unpriced', !!c.unpriced);
+    const lines = [];
+    if (c.free) lines.push('Free: every model in this chat runs on your own computer or network.');
+    else lines.push('Estimated cost of this chat' + (c.estimated ? ' (some token counts are estimates, so the total is approximate)' : '') + '.');
+    if (c.unpriced) lines.push('"≥": some models have no price yet, so their tokens are not included.');
+    if (c.missingRates && c.missingRates.length) {
+      lines.push(`Enter the exchange rate for ${c.missingRates.join(' and ')} under Model prices to see one total in ${c.currency}.`);
+    }
+    if (c.details) lines.push('', c.details);
+    lines.push('', 'Click to see or set model prices.');
+    ui.costBtn.title = lines.join('\n');
+    ui.costBtn.setAttribute('aria-label', 'Chat cost ' + c.text + '. Set model prices');
+    ui.costBtn.classList.toggle('unpriced', !!c.unpriced || !!(c.missingRates && c.missingRates.length));
+    renderRates();
+  }
+
+  // ---------- currencies ----------
+
+  /** Currencies offered in the lists (any other code can be set in settings.json). */
+  const CURRENCIES = ['USD', 'CNY', 'JPY', 'EUR', 'GBP', 'KRW', 'INR', 'CAD', 'AUD', 'NZD', 'CHF', 'HKD', 'SGD', 'TWD', 'BRL', 'MXN', 'SEK', 'NOK', 'DKK', 'PLN', 'CZK', 'HUF', 'TRY', 'RUB', 'UAH', 'IDR', 'THB', 'VND', 'MYR', 'PHP', 'ZAR', 'ILS', 'AED', 'SAR'];
+  /** @type {Intl.DisplayNames | undefined} */
+  let currencyNames;
+  try {
+    currencyNames = new Intl.DisplayNames(['en'], { type: 'currency' });
+  } catch {
+    currencyNames = undefined;
+  }
+
+  /** @param {string} code */
+  function currencyLabel(code) {
+    const name = currencyNames ? currencyNames.of(code) : '';
+    return name && name !== code ? `${code} – ${name}` : code;
+  }
+
+  /** Fills a currency list once, and selects `value` (adding it when it isn't one of the usual ones). @param {HTMLSelectElement} select @param {string} value */
+  function setCurrencyOptions(select, value) {
+    if (!select.options.length) for (const code of CURRENCIES) addOption(select, code, currencyLabel(code));
+    if (value && !Array.from(select.options).some((o) => o.value === value)) addOption(select, value, currencyLabel(value));
+    select.value = value || 'USD';
+  }
+
+  /** An amount with its currency sign, e.g. $0.15, CN¥1.00, ¥15. @param {number} n @param {string} currency */
+  function money(n, currency) {
+    try {
+      return new Intl.NumberFormat('en-US', { style: 'currency', currency, maximumFractionDigits: 6 }).format(n);
+    } catch {
+      return `${n} ${currency}`;
+    }
+  }
+
+  function costSettings() {
+    const s = state ? state.settings : {};
+    return { display: s.costCurrency || 'USD', rates: /** @type {Record<string, number>} */ (s.exchangeRates || {}) };
+  }
+
+  /**
+   * One "1 USD = … CNY" field for each currency that needs a rate: the currency costs are shown in, the
+   * currency being typed into the price editor, any the cost is waiting for, and those that have a rate.
+   */
+  function renderRates() {
+    if (!state || ui.settingsPanel.hidden) return;
+    if (ui.prRates.contains(document.activeElement)) return; // keep what is being typed
+    const { display, rates } = costSettings();
+    const cost = state.usage && state.usage.cost;
+    const codes = new Set([display, ui.prCurrency.value, ...((cost && cost.missingRates) || []), ...Object.keys(rates)]);
+    codes.delete('USD');
+    codes.delete('');
+    ui.prRates.innerHTML = '';
+    ui.prRatesHint.hidden = !codes.size;
+    for (const code of [...codes].sort()) {
+      const row = document.createElement('label');
+      row.className = 'rate-row';
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.min = '0';
+      input.step = 'any';
+      input.placeholder = 'rate';
+      input.value = rates[code] ? String(rates[code]) : '';
+      input.setAttribute('aria-label', `How much ${code} one US dollar buys`);
+      input.addEventListener('change', () => {
+        const next = { ...costSettings().rates };
+        const n = Number(input.value.replace(',', '.'));
+        if (input.value.trim() && Number.isFinite(n) && n > 0) next[code] = n;
+        else delete next[code];
+        post({ type: 'setting', key: 'exchangeRates', value: next });
+      });
+      row.append('1 USD = ', input, ` ${code}`);
+      if (!rates[code]) {
+        const warn = document.createElement('span');
+        warn.className = 'rate-missing';
+        warn.textContent = 'not set';
+        row.append(warn);
+      }
+      ui.prRates.append(row);
+    }
+  }
+
+  /** Model the price editor is showing (profile id and model id). @type {{ profileId: string, model: string } | undefined} */
+  let priceTarget;
+  /** @type {any} */
+  let priceInfo;
+  /** The editor shows the model in use (not one picked from the cost or a notice). */
+  let priceFollowsModel = true;
+
+  /** Opens the settings panel at the price editor, for one model. @param {string} profileId @param {string} model */
+  function openPrices(profileId, model) {
+    if (ui.settingsPanel.hidden) openSettings();
+    const t = defaultPriceTarget();
+    priceFollowsModel = !!t && t.profileId === profileId && t.model === model;
+    loadPrice(profileId, model);
+    ui.priceSection.scrollIntoView({ block: 'start' });
+    ui.prIn.focus();
+  }
+
+  /** @param {string} profileId @param {string} model */
+  function loadPrice(profileId, model) {
+    priceTarget = profileId && model ? { profileId, model } : undefined;
+    priceInfo = undefined;
+    ui.prStatus.textContent = '';
+    renderPriceEditor();
+    if (priceTarget) post({ type: 'getPrice', profileId, model });
+  }
+
+  /** The model the editor shows when the settings panel opens: the one in use. */
+  function defaultPriceTarget() {
+    if (!state) return undefined;
+    return state.activeModel ? { profileId: state.activeProfileId, model: state.activeModel } : undefined;
+  }
+
+  function priceUnit() {
+    return Number(ui.prUnit.value) || 1_000_000;
+  }
+
+  /** A price per million tokens shown in the chosen unit. @param {number | undefined} perMillion */
+  function showPrice(perMillion) {
+    if (perMillion === undefined || perMillion === null) return '';
+    const v = (perMillion * priceUnit()) / 1_000_000;
+    return String(Number(v.toPrecision(6)));
+  }
+
+  /** @param {any} p */
+  function priceText(p) {
+    const unit = priceUnit() === 1000 ? 'per thousand tokens' : 'per million tokens';
+    const cur = p.currency || 'USD';
+    const m = (/** @type {number} */ v) => money(Number(showPrice(v)), cur);
+    return m(p.input) + ' in' + (p.cachedInput !== undefined ? ', ' + m(p.cachedInput) + ' cached' : '') + ', ' + m(p.output) + ' out, ' + unit;
+  }
+
+  function renderPriceEditor() {
+    const disabled = !priceTarget;
+    for (const el of [ui.prIn, ui.prCached, ui.prOut, ui.prSave, ui.prFree]) el.disabled = disabled;
+    if (!priceTarget) {
+      ui.prModel.textContent = 'Choose a model first.';
+      ui.prSource.textContent = '';
+      ui.prClear.hidden = true;
+      ui.prIn.value = ui.prCached.value = ui.prOut.value = '';
+      return;
+    }
+    const info = priceInfo;
+    ui.prModel.textContent = priceTarget.model + (info ? ' · ' + info.profileName : '');
+    if (!info) {
+      ui.prSource.textContent = 'Loading…';
+      ui.prClear.hidden = true;
+      return;
+    }
+    renderPriceNotes();
+    const p = info.price;
+    ui.prIn.value = p ? showPrice(p.input) : '';
+    ui.prCached.value = p && p.cachedInput !== undefined ? showPrice(p.cachedInput) : '';
+    ui.prOut.value = p ? showPrice(p.output) : '';
+    // Prices are shown in their own currency (provider lists are in US dollars). A model without a price is
+    // typed in the currency costs are shown in, which is usually the one the provider bills in.
+    const currency = p ? p.currency || 'USD' : info.source === 'unknown' ? costSettings().display : 'USD';
+    setCurrencyOptions(ui.prCurrency, currency);
+    ui.prClear.hidden = info.source !== 'custom';
+    ui.prClear.textContent = info.listed ? "Use the provider's prices" : 'Remove my prices';
+    renderRates();
+  }
+
+  /** Where the price comes from (the listed price is shown in the chosen unit). */
+  function renderPriceNotes() {
+    const info = priceInfo;
+    if (!info) return;
+    /** @type {string[]} */
+    const notes = [];
+    if (info.source === 'custom') notes.push('Using the prices you entered.' + (info.listed ? ' ' + info.profileName + ' lists ' + priceText(info.listed) + '.' : ''));
+    else if (info.source === 'provider') notes.push('Prices from ' + info.profileName + "'s model list. Enter your own to override them.");
+    else if (info.source === 'local') notes.push('Free: this model runs on LM Studio or a server on your computer or network. Enter prices if it costs you something.');
+    else notes.push(info.profileName + " doesn't list a price for this model. Copy it from the provider's pricing page.");
+    if (info.reportsCost) notes.push('This server also reports the cost of each reply, and that amount is used where it is available.');
+    ui.prSource.textContent = notes.join(' ');
+  }
+
+  /** A typed price converted to a price per million tokens; undefined when empty, NaN when invalid. @param {HTMLInputElement} el */
+  function readPrice(el) {
+    const raw = el.value.trim();
+    if (!raw) return undefined;
+    const n = Number(raw.replace(/^[^\d.,-]+/, '').replace(',', '.'));
+    if (!Number.isFinite(n) || n < 0) return NaN;
+    return (n * 1_000_000) / priceUnit();
+  }
+
+  function savePrices() {
+    if (!priceTarget) return;
+    const input = readPrice(ui.prIn);
+    const output = readPrice(ui.prOut);
+    const cached = readPrice(ui.prCached);
+    if (input === undefined || output === undefined) {
+      ui.prStatus.textContent = 'Enter both the input and the output price.';
+      return;
+    }
+    if ([input, output, cached].some((v) => v !== undefined && Number.isNaN(v))) {
+      ui.prStatus.textContent = 'Prices must be numbers of 0 or more.';
+      return;
+    }
+    /** @type {any} */
+    const price = { input, output, currency: ui.prCurrency.value || 'USD' };
+    if (cached !== undefined) price.cachedInput = cached;
+    post({ type: 'setPrice', profileId: priceTarget.profileId, model: priceTarget.model, price });
+    ui.prStatus.textContent = 'Saved.';
+  }
+
+  // ---------- mode picker ----------
+
+  const MODE_LABELS = /** @type {Record<string, string>} */ ({ plan: 'Plan', act: 'Act', chat: 'Chat' });
+  let currentMode = 'act';
+
+  /** @param {string} mode */
+  function setModeLabel(mode) {
+    currentMode = MODE_LABELS[mode] ? mode : 'act';
+    ui.modeLabel.textContent = MODE_LABELS[currentMode];
+    for (const opt of /** @type {HTMLElement[]} */ (Array.from(ui.modeMenu.querySelectorAll('.mode-opt')))) {
+      opt.setAttribute('aria-selected', String(opt.dataset.mode === currentMode));
+    }
+  }
+
+  function openModeMenu() {
+    ui.modeMenu.hidden = false;
+    ui.modeBtn.setAttribute('aria-expanded', 'true');
+    const selected = ui.modeMenu.querySelector('.mode-opt[data-mode="' + currentMode + '"]') || ui.modeMenu.querySelector('.mode-opt');
+    if (selected) selected.focus();
+  }
+
+  /** @param {boolean} focusButton */
+  function closeModeMenu(focusButton) {
+    if (ui.modeMenu.hidden) return;
+    ui.modeMenu.hidden = true;
+    ui.modeBtn.setAttribute('aria-expanded', 'false');
+    if (focusButton) ui.modeBtn.focus();
+  }
+
+  /** @param {string} mode */
+  function chooseMode(mode) {
+    closeModeMenu(true);
+    if (mode === currentMode) return;
+    setModeLabel(mode);
+    post({ type: 'switchMode', mode });
   }
 
   /** @param {HTMLElement} el @param {boolean} ok @param {string} text @param {string} [cls] */
@@ -883,6 +1204,7 @@
     if (push === 'auto') on.push('Git push');
     let text = on.length ? on.join(', ') : 'None';
     if (push === 'block') text += ' · push blocked';
+    if (ui.aaNoLimit.checked) text += ' · never pauses';
     ui.aaSummary.textContent = text;
     ui.aaToggle.title = 'Auto-approve: ' + text + (push === 'ask' ? ' · git push asks' : '');
   }
@@ -945,6 +1267,7 @@
     if (!compact && e.model) bits.push(e.model);
     bits.push(e.messages + (e.messages === 1 ? ' message' : ' messages'));
     if (!compact && e.tokens) bits.push('~' + fmt(e.tokens) + ' tokens');
+    if (e.cost) bits.push(e.cost);
     const info = document.createElement('span');
     info.textContent = bits.join(' · ');
     meta.append(info);
@@ -1142,6 +1465,9 @@
     closeHistory();
     ui.settingsPanel.hidden = false;
     fillForm(activeProfile(), true);
+    const t = defaultPriceTarget();
+    priceFollowsModel = true;
+    loadPrice(t ? t.profileId : '', t ? t.model : '');
     ui.pfName.focus();
   }
 
@@ -1325,6 +1651,13 @@
     const v = Number(ui.stMaxOut.value);
     if (v >= 0) post({ type: 'setting', key: 'maxOutputTokens', value: Math.floor(v) });
   });
+  ui.stSmall.addEventListener('change', () => {
+    post({ type: 'setting', key: 'smallContextMode', value: ui.stSmall.value });
+    if (state) {
+      state.settings.smallContextMode = ui.stSmall.value;
+      renderUsage();
+    }
+  });
   ui.openVsSettings.addEventListener('click', () => post({ type: 'openVsSettings' }));
 
   // System prompt
@@ -1359,13 +1692,104 @@
     ui.stPromptMode.value = state.settings.systemPromptMode || 'add';
   }
 
-  ui.modeSelect.addEventListener('change', () => post({ type: 'switchMode', mode: ui.modeSelect.value }));
+  ui.costBtn.addEventListener('click', () => {
+    const c = state && state.usage && state.usage.cost;
+    const t = (c && c.target) || defaultPriceTarget();
+    if (t) openPrices(t.profileId, t.model);
+    else openSettings();
+  });
+  ui.prSave.addEventListener('click', savePrices);
+  ui.prCurrency.addEventListener('change', () => {
+    ui.prStatus.textContent = '';
+    renderRates();
+  });
+  ui.prDisplay.addEventListener('change', () => {
+    post({ type: 'setting', key: 'costCurrency', value: ui.prDisplay.value });
+    if (state) state.settings.costCurrency = ui.prDisplay.value;
+    renderRates();
+  });
+  for (const el of [ui.prIn, ui.prCached, ui.prOut]) {
+    el.addEventListener('keydown', (/** @type {KeyboardEvent} */ e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        savePrices();
+      }
+    });
+    el.addEventListener('input', () => (ui.prStatus.textContent = ''));
+  }
+  ui.prFree.addEventListener('click', () => {
+    if (!priceTarget) return;
+    post({ type: 'setPrice', profileId: priceTarget.profileId, model: priceTarget.model, price: { input: 0, output: 0 } });
+    ui.prStatus.textContent = 'Saved as free.';
+  });
+  ui.prClear.addEventListener('click', () => {
+    if (!priceTarget) return;
+    post({ type: 'setPrice', profileId: priceTarget.profileId, model: priceTarget.model });
+    ui.prStatus.textContent = 'Removed.';
+  });
+  ui.prUnit.addEventListener('change', () => {
+    // The typed numbers change unit with the selection, so the same price is still shown.
+    const old = ui.prUnit.dataset.unit ? Number(ui.prUnit.dataset.unit) : 1_000_000;
+    for (const el of [ui.prIn, ui.prCached, ui.prOut]) {
+      const n = Number(el.value);
+      if (el.value.trim() && Number.isFinite(n)) el.value = String(Number(((n * priceUnit()) / old).toPrecision(6)));
+    }
+    ui.prUnit.dataset.unit = ui.prUnit.value;
+    saveViewState({ priceUnit: ui.prUnit.value });
+    renderPriceNotes();
+  });
+
+  // Mode picker: a menu that opens upward inside the view. (A native drop-down is drawn by the system
+  // and can hang below the window, because the picker sits at the bottom of the view.)
+  ui.modeBtn.addEventListener('click', () => (ui.modeMenu.hidden ? openModeMenu() : closeModeMenu(false)));
+  ui.modeBtn.addEventListener('keydown', (/** @type {KeyboardEvent} */ e) => {
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      openModeMenu();
+    }
+  });
+  ui.modeMenu.addEventListener('click', (/** @type {MouseEvent} */ e) => {
+    const opt = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (e.target).closest('.mode-opt'));
+    if (opt) chooseMode(opt.dataset.mode || 'act');
+  });
+  ui.modeMenu.addEventListener('keydown', (/** @type {KeyboardEvent} */ e) => {
+    const opts = /** @type {HTMLElement[]} */ (Array.from(ui.modeMenu.querySelectorAll('.mode-opt')));
+    const i = opts.indexOf(/** @type {HTMLElement} */ (document.activeElement));
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const next = i < 0 ? 0 : (i + (e.key === 'ArrowDown' ? 1 : opts.length - 1)) % opts.length;
+      opts[next].focus();
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      if (i >= 0) chooseMode(opts[i].dataset.mode || 'act');
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      closeModeMenu(true);
+    } else if (e.key === 'Tab') {
+      closeModeMenu(false);
+    }
+  });
+  document.addEventListener('mousedown', (e) => {
+    const t = /** @type {HTMLElement | null} */ (e.target instanceof Element ? e.target : null);
+    if (!ui.modeMenu.hidden && !(t && t.closest('.mode-picker'))) closeModeMenu(false);
+  });
+  window.addEventListener('blur', () => closeModeMenu(false));
   ui.aaRead.addEventListener('change', () => post({ type: 'setting', key: 'autoApproveReads', value: ui.aaRead.checked }));
   ui.aaWrite.addEventListener('change', () => post({ type: 'setting', key: 'autoApproveWrites', value: ui.aaWrite.checked }));
   ui.aaCmd.addEventListener('change', () => post({ type: 'setting', key: 'autoApproveCommands', value: ui.aaCmd.checked }));
   ui.aaWeb.addEventListener('change', () => post({ type: 'setting', key: 'autoApproveWeb', value: ui.aaWeb.checked }));
   ui.aaPush.addEventListener('change', () => post({ type: 'setting', key: 'autoApproveGitPush', value: ui.aaPush.value }));
-  for (const el of [ui.aaRead, ui.aaWrite, ui.aaCmd, ui.aaWeb, ui.aaPush]) el.addEventListener('change', renderAutoApproveSummary);
+  for (const el of [ui.aaRead, ui.aaWrite, ui.aaCmd, ui.aaWeb, ui.aaPush, ui.aaNoLimit]) el.addEventListener('change', renderAutoApproveSummary);
+  // Tool steps before pausing; 0 = never pause.
+  ui.aaSteps.addEventListener('change', () => {
+    const v = Math.floor(Number(ui.aaSteps.value));
+    if (v >= 1) post({ type: 'setting', key: 'maxToolSteps', value: Math.min(v, 100000) });
+  });
+  ui.aaNoLimit.addEventListener('change', () => {
+    ui.aaSteps.disabled = ui.aaNoLimit.checked;
+    const v = Math.floor(Number(ui.aaSteps.value));
+    post({ type: 'setting', key: 'maxToolSteps', value: ui.aaNoLimit.checked ? 0 : v >= 1 ? v : 25 });
+  });
   ui.aaToggle.addEventListener('click', () => toggleAutoApprove());
 
   // History
@@ -1973,8 +2397,13 @@
     attachments = [];
     renderAttachments();
     hideSlashMenu();
-    vscode.setState({ draft: '' });
+    saveViewState({ draft: '' });
     autoResize();
+  }
+
+  /** Keeps the view's state across reloads (the draft, the price unit). @param {Record<string, unknown>} patch */
+  function saveViewState(patch) {
+    vscode.setState({ ...(vscode.getState() || {}), ...patch });
   }
 
   ui.input.addEventListener('keydown', (/** @type {KeyboardEvent} */ e) => {
@@ -1989,7 +2418,7 @@
     }
   });
   ui.input.addEventListener('input', () => {
-    vscode.setState({ draft: ui.input.value });
+    saveViewState({ draft: ui.input.value });
     autoResize();
     updateSlashMenu();
   });
@@ -2021,14 +2450,78 @@
   // selection made in this view. The view copies the selection itself and hands it to the extension,
   // which puts it on the clipboard.
 
+  /**
+   * @param {Element | null} el
+   * @returns {el is HTMLInputElement | HTMLTextAreaElement}
+   */
+  function isTextField(el) {
+    return !!el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT');
+  }
+
+  /** The text selected inside a text box ('' when none). @param {any} el */
+  function fieldSelection(el) {
+    if (!isTextField(el) || el.type === 'password') return '';
+    const start = el.selectionStart;
+    const end = el.selectionEnd;
+    return typeof start === 'number' && typeof end === 'number' && end > start ? String(el.value).slice(start, end) : '';
+  }
+
+  /**
+   * The last text selected on the page (in a reply, a code block…), kept because VS Code moves the focus
+   * back to the last focused text box (usually the input box) before it runs Copy from the right-click
+   * menu. That replaces the page selection with the empty one in the input box, so nothing would be copied.
+   * @type {{ range: Range, text: string } | undefined}
+   */
+  let pageSelection;
+
+  document.addEventListener('selectionchange', () => {
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && sel.rangeCount && !isTextField(document.activeElement)) {
+      pageSelection = { range: sel.getRangeAt(0).cloneRange(), text: sel.toString() };
+    } else if (!isTextField(document.activeElement)) {
+      // A click on the page cleared the selection. (Focus moving into a text box keeps it: that is the
+      // case above.)
+      pageSelection = undefined;
+    }
+  });
+  // Clicking or typing in a text box yourself, or moving to one with Tab, means the page selection is no
+  // longer what you'd copy.
+  for (const type of ['mousedown', 'input']) {
+    document.addEventListener(type, (e) => {
+      if (isTextField(/** @type {Element} */ (e.target))) pageSelection = undefined;
+    }, true);
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Tab') pageSelection = undefined;
+  }, true);
+
+  /** A page selection to copy while a text box has the focus but nothing selected in it. */
+  function remembered() {
+    return pageSelection && pageSelection.range.startContainer.isConnected && pageSelection.text ? pageSelection : undefined;
+  }
+
+  /** Puts the remembered page selection back on screen (VS Code moved the focus away from it). */
+  function restorePageSelection() {
+    const kept = remembered();
+    if (!kept) return;
+    setTimeout(() => {
+      const el = /** @type {HTMLElement | null} */ (document.activeElement);
+      if (isTextField(el) && !fieldSelection(el)) el.blur();
+      const sel = window.getSelection();
+      if (!sel) return;
+      sel.removeAllRanges();
+      sel.addRange(kept.range);
+    }, 0);
+  }
+
   /** Selected text: in a text box, or anywhere in the view. */
   function selectedText() {
-    const el = /** @type {any} */ (document.activeElement);
-    if (el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT')) {
-      if (el.type === 'password') return '';
-      const start = el.selectionStart;
-      const end = el.selectionEnd;
-      return typeof start === 'number' && typeof end === 'number' && end > start ? String(el.value).slice(start, end) : '';
+    const el = document.activeElement;
+    if (isTextField(el)) {
+      const own = fieldSelection(el);
+      if (own) return own;
+      const kept = remembered();
+      return kept ? kept.text : '';
     }
     const sel = window.getSelection();
     return sel && !sel.isCollapsed ? sel.toString() : '';
@@ -2048,25 +2541,39 @@
   window.addEventListener(
     'keydown',
     (/** @type {KeyboardEvent} */ e) => {
-      const key = e.key.toLowerCase();
-      const isCopy = ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && key === 'c') || (e.ctrlKey && key === 'insert');
+      const key = (e.key || '').toLowerCase();
+      // keyCode 67 is the C key on any keyboard layout (VS Code checks it the same way).
+      const isC = key === 'c' || e.keyCode === 67;
+      const isCopy = ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && isC) || (e.ctrlKey && key === 'insert');
       if (!isCopy) return;
       const text = selectedText();
       if (!text) return; // nothing selected: leave the key to VS Code
       e.preventDefault();
       e.stopImmediatePropagation();
       post({ type: 'copy', text: clipboardText(text) });
+      if (isTextField(document.activeElement) && !fieldSelection(document.activeElement)) restorePageSelection();
     },
     true,
   );
 
-  // Copy from the right-click menu: the same clean-up.
+  // Copy from the right-click menu (VS Code runs it as a copy command): the same clean-up, and the page
+  // selection even when VS Code has just moved the focus into the input box.
   document.addEventListener('copy', (/** @type {ClipboardEvent} */ e) => {
+    if (!e.clipboardData) return;
     const el = document.activeElement;
-    if (!e.clipboardData || (el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT'))) return;
-    const sel = window.getSelection();
-    if (!sel || sel.isCollapsed) return;
-    e.clipboardData.setData('text/plain', clipboardText(sel.toString()));
+    let text = '';
+    if (isTextField(el)) {
+      if (fieldSelection(el)) return; // text selected in a text box: copied as usual
+      const kept = remembered();
+      if (!kept) return;
+      text = kept.text;
+      restorePageSelection();
+    } else {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed) return;
+      text = sel.toString();
+    }
+    e.clipboardData.setData('text/plain', clipboardText(text));
     e.preventDefault();
   });
 
@@ -2077,9 +2584,15 @@
     ui.queueBox.hidden = !queue.length;
     ui.queueList.innerHTML = '';
     if (!queue.length) return;
+    // Plain messages go to the model after the current tool step; a slash command waits for the end.
+    const waitsForEnd = /^\/[a-z][\w-]*(\s|$)/i.test(((queue[0] && queue[0].text) || '').trim());
     ui.queueTitle.textContent = state.queuePaused
       ? `${queue.length} queued, paused`
-      : `${queue.length} queued: ${queue.length === 1 ? 'runs' : 'run'} when the agent is done`;
+      : !state.busy
+        ? `${queue.length} queued`
+        : waitsForEnd
+          ? `${queue.length} queued: ${queue.length === 1 ? 'runs' : 'run'} when the agent is done`
+          : `${queue.length} queued: sent after the current step`;
     ui.queueResume.hidden = !state.queuePaused || state.busy;
     for (const q of queue) {
       const row = document.createElement('div');
@@ -2248,6 +2761,16 @@
       case 'openSettings':
         openSettings();
         break;
+      case 'priceInfo':
+        // Only the model the editor shows (a late reply for another model is ignored).
+        if (priceTarget && msg.info.profileId === priceTarget.profileId && msg.info.model === priceTarget.model) {
+          priceInfo = msg.info;
+          renderPriceEditor();
+        }
+        break;
+      case 'openPrices':
+        openPrices(msg.profileId, msg.model);
+        break;
     }
   });
 
@@ -2256,5 +2779,7 @@
     ui.input.value = saved.draft;
     autoResize();
   }
+  if (saved && (saved.priceUnit === '1000' || saved.priceUnit === '1000000')) ui.prUnit.value = saved.priceUnit;
+  ui.prUnit.dataset.unit = ui.prUnit.value;
   post({ type: 'ready' });
 })();
