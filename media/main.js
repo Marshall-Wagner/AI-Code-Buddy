@@ -600,6 +600,31 @@
     return undefined;
   }
 
+  /** Timers that show a running command's buttons (quick commands finish before they appear). */
+  const runButtonTimers = new WeakMap();
+
+  /** @param {any} item @param {HTMLElement} node */
+  function showRunButtons(item, node) {
+    const row = /** @type {HTMLElement} */ (node.querySelector('.tool-run'));
+    if (item.name !== 'run_command' || item.status !== 'running') {
+      row.hidden = true;
+      return;
+    }
+    if (!row.hidden || runButtonTimers.has(node)) return;
+    runButtonTimers.set(
+      node,
+      setTimeout(() => {
+        runButtonTimers.delete(node);
+        const current = entryItem(node);
+        if (!current || current.status !== 'running') return;
+        const follow = isNearBottom();
+        row.querySelectorAll('button').forEach((b) => (b.disabled = false));
+        row.hidden = false;
+        if (follow) scrollToBottom();
+      }, 1500),
+    );
+  }
+
   /** @param {any} item @param {HTMLElement} node */
   function renderTool(item, node) {
     if (!node.firstChild) {
@@ -613,7 +638,11 @@
         '<div class="label cmd-label" hidden>Command</div><pre class="cmdline" hidden></pre>' +
         '<div class="label">Arguments</div><pre class="args"></pre>' +
         '<div class="label out-label">Output</div><pre class="output"></pre>' +
-        '<button class="link-btn tool-full" hidden title="Shortened here to save memory. Opens the whole output in an editor tab.">Show full output</button></details>';
+        '<button class="link-btn tool-full" hidden title="Shortened here to save memory. Opens the whole output in an editor tab.">Show full output</button></details>' +
+        // Below the live output, which keeps the chat scrolled to the bottom.
+        '<div class="buttons tool-run" hidden>' +
+        '<button class="secondary run-stop" title="Stop this command. The agent goes on with the output so far.">Stop command</button>' +
+        '<button class="secondary run-keep" title="Let the command keep running in the background (for example a server) and let the agent go on.">Continue while running</button></div>';
       /** @type {HTMLElement} */ (node.querySelector('.tool-copy')).addEventListener('click', (ev) => {
         const button = /** @type {HTMLElement} */ (ev.currentTarget);
         const command = commandOf(entryItem(node));
@@ -623,6 +652,13 @@
         setTimeout(() => (button.textContent = 'Copy'), 1200);
       });
       /** @type {HTMLElement} */ (node.querySelector('.tool-full')).addEventListener('click', () => post({ type: 'showFullOutput', id: item.id }));
+      /** @param {'stop' | 'keep'} action */
+      const control = (action) => {
+        post({ type: 'commandControl', id: item.id, action });
+        node.querySelectorAll('.tool-run button').forEach((b) => (/** @type {HTMLButtonElement} */ (b).disabled = true));
+      };
+      /** @type {HTMLElement} */ (node.querySelector('.run-stop')).addEventListener('click', () => control('stop'));
+      /** @type {HTMLElement} */ (node.querySelector('.run-keep')).addEventListener('click', () => control('keep'));
       /** @param {boolean} approved */
       const respond = (approved) => {
         const feedback = /** @type {HTMLTextAreaElement} */ (node.querySelector('.feedback')).value;
@@ -670,6 +706,7 @@
     output.hidden = !item.output;
     /** @type {HTMLElement} */ (node.querySelector('.out-label')).hidden = !item.output;
     /** @type {HTMLElement} */ (node.querySelector('.tool-full')).hidden = !item.shortened;
+    showRunButtons(item, node);
     // Show live command output while it runs.
     if (item.name === 'run_command' && item.status === 'running' && item.output) {
       /** @type {HTMLDetailsElement} */ (node.querySelector('.tool-details')).open = true;

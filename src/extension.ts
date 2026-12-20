@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { Agent } from './agent/agent';
+import { stopBackgroundCommands } from './agent/processes';
 import { BackupHost, exportBackupCommand, importBackupCommand } from './backup';
 import { DiffPreview } from './diffPreview';
 import { IconManager } from './iconManager';
@@ -136,6 +137,8 @@ export async function offerLegacyWorkspaceSettings(context: vscode.ExtensionCont
   if (choice === 'Copy Settings') await copyLegacyWorkspaceSettings(values);
 }
 
-export function deactivate(): void {
-  // Disposables registered in activate() are cleaned up by VS Code.
+export function deactivate(): Promise<void> {
+  // Disposables registered in activate() are cleaned up by VS Code. Programs that commands left running
+  // in the background end with VS Code, as they would in its terminals.
+  return stopBackgroundCommands();
 }

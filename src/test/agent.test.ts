@@ -139,6 +139,7 @@ async function makeAgent(
     globalState?: InstanceType<typeof mock.MemoryMemento>;
     /** Treat the test server as a paid cloud provider (it runs on this computer). */
     cloud?: boolean;
+    commandExitGraceMs?: number;
   } = {},
 ) {
   const globalState = opts.globalState ?? new mock.MemoryMemento();
@@ -154,6 +155,7 @@ async function makeAgent(
     homeDir,
     historyDir: opts.historyDir,
     isLocalServer: opts.cloud ? () => false : undefined,
+    commandExitGraceMs: opts.commandExitGraceMs,
   });
   agent.connectView((m) => posted.push(m), () => true);
   await agent.refreshModels();
@@ -1930,4 +1932,169 @@ test('long chats: older tool cards are shortened in memory and in the view, whil
   (agent as any).persist();
   assert.ok(isFull(workspaceState.get<any>('aiCodeBuddy.currentTask').items.find((i: any) => i.id === oldId)));
   agent.dispose();
+});
+
+// ---------------------------------------------------------------------------------------------
+// Commands that keep running
+
+const { backgroundCount, stopBackgroundCommands } = require('../agent/processes') as typeof import('../agent/processes');
+
+/** Like a Java server: logs until stopped and ignores a closed output (Java's System.out does), so it never ends by itself. */
+function serverScript(): string {
+  const file = path.join(workdir, 'server.js');
+  fs.writeFileSync(
+    file,
+    [
+      "process.stdout.on('error', () => {});",
+      "process.stderr.on('error', () => {});",
+      "for (let i = 1; i <= 3; i++) console.log('started ' + i);",
+      "setInterval(() => console.log('serving'), 200);",
+      'setTimeout(() => process.exit(0), 60000);',
+    ].join('\n'),
+  );
+  return file;
+}
+
+/** The shell ends while the program it started keeps running with the command's output open. */
+function shellEndsProgramRuns(file: string): string {
+  return process.platform === 'win32' ? `node "${file}" | Select-Object -First 2` : `node "${file}" &`;
+}
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function within<T>(ms: number, fn: () => T | undefined | false, what: string): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = fn();
+    if (v) return v;
+    if (Date.now() > end) throw new Error(`Timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
+function toolResults(): string[] {
+  return chatRequests.flatMap((r) => r.messages.filter((m: any) => m.role === 'tool').map((m: any) => String(m.content)));
+}
+
+test('a command whose shell ends while a program it started keeps the output open finishes, leaving the program running', async () => {
+  const { agent, posted } = await makeAgent(undefined, {}, quietPathIO, { commandExitGraceMs: 300 });
+  script = [{ tools: [{ name: 'run_command', args: { command: shellEndsProgramRuns(serverScript()) } }] }, { text: 'The server started.' }];
+  const started = Date.now();
+  await agent.send('Start the server');
+  assert.ok(Date.now() - started < 30_000, 'the step does not wait for the program to end');
+
+  const result = toolResults().at(-1)!;
+  assert.match(result, /^Exit code: 0/);
+  assert.match(result, /started 1/);
+  assert.match(result, /still running in the background: node(\.exe)? \(process \d+\)/);
+  assert.match(result, process.platform === 'win32' ? /taskkill \/T \/F \/PID \d+/ : /kill -- -\d+/);
+  assert.ok(posted.some((m) => m.type === 'item/update' && m.patch.text === 'The server started.'), 'the task went on');
+
+  const pid = Number(/\(process (\d+)\)/.exec(result)![1]);
+  assert.ok(isAlive(pid), 'the program was left running');
+  assert.equal(backgroundCount(), 1);
+  // When VS Code closes the extension, programs left running are stopped.
+  await stopBackgroundCommands();
+  await within(10_000, () => !isAlive(pid), 'the program to stop');
+  assert.equal(backgroundCount(), 0);
+  agent.dispose();
+});
+
+test('Stop while a program the ended shell started holds the output stops the program and the step', async () => {
+  // A long wait for the output: only Stop can end this step (before 1.0.2 it never ended).
+  const { agent } = await makeAgent(undefined, {}, quietPathIO, { commandExitGraceMs: 120_000 });
+  const file = serverScript();
+  script = [{ tools: [{ name: 'run_command', args: { command: shellEndsProgramRuns(file) } }] }];
+  const done = agent.send('Start the server');
+  const pid = await within(20_000, () => findServer(file), 'the server to start');
+  await new Promise((r) => setTimeout(r, 500)); // the shell has ended by now
+  agent.cancel();
+  await done;
+  assert.ok(!isAlive(pid) || (await within(10_000, () => !isAlive(pid), 'the program to stop')));
+  agent.dispose();
+});
+
+test('"Stop command" stops a running command and the task goes on', async () => {
+  const { agent, posted } = await makeAgent();
+  const file = serverScript();
+  script = [{ tools: [{ name: 'run_command', args: { command: `node "${file}"` } }] }, { text: 'It was stopped.' }];
+  const done = agent.send('Run the server');
+  const tool = await within(20_000, () => posted.find((m) => m.type === 'item/append' && m.field === 'output' && /serving/.test(m.delta)), 'output');
+  agent.controlCommand(tool.id, 'stop');
+  await done;
+  assert.match(toolResults().at(-1)!, /^The command was stopped by the user\.\n[\s\S]*started 1/);
+  assert.ok(posted.some((m) => m.type === 'item/update' && m.patch.text === 'It was stopped.'));
+  assert.equal(findServer(file), undefined);
+  agent.dispose();
+});
+
+test('"Continue while running" lets the task go on while the command keeps running', async () => {
+  const { agent, posted } = await makeAgent();
+  const file = serverScript();
+  script = [{ tools: [{ name: 'run_command', args: { command: `node "${file}"` } }] }, { text: 'Going on.' }];
+  const done = agent.send('Run the server');
+  const tool = await within(20_000, () => posted.find((m) => m.type === 'item/append' && m.field === 'output' && /serving/.test(m.delta)), 'output');
+  agent.controlCommand(tool.id, 'keep');
+  await done;
+  const result = toolResults().at(-1)!;
+  assert.match(result, /^The command is still running: the user chose to continue/);
+  assert.match(result, /started 1/);
+  assert.match(result, /keeps running in the background: .*node(\.exe)? \(process \d+\)/);
+  assert.ok(posted.some((m) => m.type === 'item/update' && m.patch.text === 'Going on.'));
+  const pid = findServer(file)!;
+  assert.ok(pid && isAlive(pid));
+  await stopBackgroundCommands();
+  await within(10_000, () => !isAlive(pid), 'the program to stop');
+  agent.dispose();
+});
+
+/** The process id of a running server.js of this test (by its command line). */
+function findServer(file: string): number | undefined {
+  const { execFileSync } = require('node:child_process') as typeof import('node:child_process');
+  const name = path.basename(path.dirname(file));
+  if (process.platform === 'win32') {
+    const out = execFileSync(
+      path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      ['-NoProfile', '-Command', `Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object CommandLine -like '*${name}*server.js*' | ForEach-Object ProcessId`],
+      { encoding: 'utf8', windowsHide: true },
+    ).trim();
+    return out ? Number(out.split(/\s+/)[0]) : undefined;
+  }
+  const out = execFileSync('ps', ['-A', '-o', 'pid=,args='], { encoding: 'utf8' });
+  const line = out.split('\n').find((l) => l.includes(name) && l.includes('server.js') && !l.includes(' sh -c'));
+  return line ? Number(line.trim().split(/\s+/)[0]) : undefined;
+}
+
+test('programs of an ended shell are found by parent id, not mixed up with older processes or a reused id', () => {
+  const { descendantsOf, describePrograms, stopHint } = require('../agent/processes') as typeof import('../agent/processes');
+  const t = 1_000_000;
+  const all = [
+    { pid: 10, ppid: 1, created: t - 60_000, name: 'explorer.exe' },
+    { pid: 20, ppid: 5, created: t + 100, name: 'java.exe' }, // started by the ended shell 5
+    { pid: 21, ppid: 20, created: t + 200, name: 'helper.exe' },
+    { pid: 22, ppid: 5, created: t - 30_000, name: 'old.exe' }, // its parent id 5 is an older process
+    { pid: 23, ppid: 5, created: t + 50, name: 'conhost.exe' },
+  ];
+  const ids = (list: Array<{ pid: number }>) => list.map((p) => p.pid).sort((a, b) => a - b);
+  assert.deepEqual(ids(descendantsOf(all, 5, t, 'win32')), [20, 21, 23]);
+  // The shell's id now belongs to a newer process: what that one starts is not ours.
+  const reused = [...all, { pid: 5, ppid: 1, created: t + 20_000, name: 'other.exe' }, { pid: 30, ppid: 5, created: t + 21_000, name: 'x.exe' }];
+  assert.deepEqual(ids(descendantsOf(reused, 5, t, 'win32')), [20, 21, 23]);
+  // POSIX: the shell leads its own process group.
+  const posix = [
+    { pid: 5, ppid: 1, pgid: 5, created: 0, name: 'bash' },
+    { pid: 6, ppid: 1, pgid: 5, created: 0, name: 'node' },
+    { pid: 7, ppid: 1, pgid: 7, created: 0, name: 'other' },
+  ];
+  assert.deepEqual(ids(descendantsOf(posix, 5, t, 'linux')), [6]);
+  assert.deepEqual(describePrograms(descendantsOf(all, 5, t, 'win32')), { text: 'java.exe (process 20), helper.exe (process 21)', count: 2 });
+  assert.equal(stopHint(5, descendantsOf(all, 5, t, 'win32'), 'win32'), 'taskkill /T /F /PID 20 /PID 21 /PID 23');
+  assert.equal(stopHint(5, [], 'linux'), 'kill -- -5');
 });

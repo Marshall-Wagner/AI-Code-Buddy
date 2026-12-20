@@ -308,6 +308,8 @@ export type FromWebview =
   | { type: 'resumeQueue' }
   | { type: 'backup'; action: 'export' | 'import' }
   | { type: 'showFullOutput'; id: string }
+  /** A running command: stop it (the task goes on) or continue while it keeps running. */
+  | { type: 'commandControl'; id: string; action: 'stop' | 'keep' }
   | { type: 'getPrice'; profileId: string; model: string }
   /** price undefined: remove the typed-in price (the provider's price, or none, applies again). */
   | { type: 'setPrice'; profileId: string; model: string; price?: ModelPrice }

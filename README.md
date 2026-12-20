@@ -16,9 +16,9 @@ What it does:
 
 ## Install
 
-Download ai-code-buddy-1.0.1.vsix from the Releases page and install it:
+Download ai-code-buddy-1.0.2.vsix from the Releases page and install it:
 
-    codium --install-extension ai-code-buddy-1.0.1.vsix   # or: code --install-extension ...
+    codium --install-extension ai-code-buddy-1.0.2.vsix   # or: code --install-extension ...
 
 Then reload every open window with Developer: Reload Window.
 
@@ -199,6 +199,17 @@ Settings a cloned repository could misuse, such as auto-approve, the command she
 | fetch_url | Download a web page as text, or another text file, up to 5 MB | Asks |
 
 Rejecting an action stops the agent. If you add feedback when you reject, the model gets it and carries on. Tool calls that a model writes out as plain text instead of a proper tool call are picked up as well.
+
+### Commands that keep running
+
+A command is stopped after 120 seconds (the aiCodeBuddy.commandTimeoutSeconds setting). While one runs, its card has two buttons:
+
+- Stop command stops it. The agent gets the output so far and carries on with the task.
+- Continue while running leaves it running in the background, for example a server the agent just started, and the agent carries on.
+
+Either way, queued messages go out after that step as usual.
+
+Sometimes the shell finishes but a program it started keeps running and holds the output open, such as a server started with & in bash, or a Java server piped into Select-Object -First 5 in PowerShell. The step then ends two seconds after the shell does. The program is left running, and the agent is told its name, its process ID and how to stop it. Programs left running are stopped when VS Code closes, the way the terminal stops its programs when it closes.
 
 ### Auto-approve
 

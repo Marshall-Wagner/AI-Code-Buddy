@@ -240,6 +240,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         return this.agent.resumeQueue();
       case 'showFullOutput':
         return this.agent.showFullOutput(String(msg.id));
+      case 'commandControl':
+        return this.agent.controlCommand(String(msg.id), msg.action === 'keep' ? 'keep' : 'stop');
       case 'backup':
         await vscode.commands.executeCommand(msg.action === 'import' ? 'aiCodeBuddy.importBackup' : 'aiCodeBuddy.exportBackup');
         return;

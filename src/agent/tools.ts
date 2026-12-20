@@ -7,6 +7,7 @@ import { ApprovalKind } from '../protocol';
 import { OUTLINE_MARK } from '../context/pruner';
 import { ToolDefinition } from '../types';
 import { resolveShell } from './shell';
+import { describePrograms, descendantsOf, isRunning, keepInBackground, killLeftovers, killTree, listProcesses, stopHint } from './processes';
 import { checkWebUrl, fetchWebPage, isPrivateHost, isPrivateTarget } from './webFetch';
 
 export interface ApprovalRequest {
@@ -40,6 +41,12 @@ export interface ToolContext {
   commandShell: string;
   requestApproval(req: ApprovalRequest): Promise<ApprovalResult>;
   onOutput?(chunk: string): void;
+  /** run_command: the user stopped this command (the task goes on). */
+  stopCommand?: AbortSignal;
+  /** run_command: the user chose to continue while the command keeps running. */
+  keepRunning?: AbortSignal;
+  /** run_command: wait this long for the output to close after the shell ended (tests). */
+  exitGraceMs?: number;
 }
 
 export interface ToolOutcome {
@@ -48,6 +55,8 @@ export interface ToolOutcome {
   feedback?: string;
   /** Complete output when `output` had to be shortened (kept for read_output). */
   fullOutput?: string;
+  /** Said after the output, also when the output is shortened (e.g. programs a command left running). */
+  note?: string;
 }
 
 function tool(name: string, description: string, properties: Record<string, unknown>, required: string[]): ToolDefinition {
@@ -112,7 +121,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
   ),
   tool(
     'run_command',
-    'Run a shell command and return its combined output and exit code. The command must not wait for interactive input.',
+    'Run a shell command and return its combined output and exit code. The command must not wait for interactive input and must end on its own: start servers and watchers in the background (with their output going to a log file) and check on them with separate commands.',
     {
       command: { type: 'string', description: 'The command line to run.' },
       cwd: { type: 'string', description: 'Working directory relative to the workspace root. Optional.' },
@@ -770,7 +779,7 @@ async function runCommandTool(args: Record<string, unknown>, ctx: ToolContext): 
   const approval = await ctx.requestApproval({ kind: 'command', note: `${command}${cwdNote}` });
   if (!approval.approved) return rejected('command', approval);
   const result = await runShell(command, cwd, ctx);
-  return withFeedback({ output: result.output, fullOutput: result.full }, approval);
+  return withFeedback({ output: result.output, fullOutput: result.full, note: result.note }, approval);
 }
 
 async function fetchUrlTool(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutcome> {
@@ -819,13 +828,24 @@ async function fetchUrlTool(args: Record<string, unknown>, ctx: ToolContext): Pr
 
 const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g;
 const MAX_FULL_OUTPUT = 2_000_000;
+/** How long the output may stay open after the shell ended before the programs holding it count as left running. */
+const EXIT_GRACE_MS = 2_000;
+/** After stopping a command: how long to wait for its output to close before giving up on it. */
+const STOP_GIVE_UP_MS = 6_000;
+
+interface ShellResult {
+  output: string;
+  full?: string;
+  /** Said after the output (it must survive shortening): programs left running. */
+  note?: string;
+}
 
 /** Runs a command; `output` is shortened to the context budget, `full` keeps (up to 2 MB of) everything. */
-function runShell(command: string, cwd: string, ctx: ToolContext): Promise<{ output: string; full?: string }> {
+function runShell(command: string, cwd: string, ctx: ToolContext): Promise<ShellResult> {
   const shell = resolveShell(ctx.commandShell);
   return new Promise((done) => {
-    const resolve = (output: string, full?: string) => done({ output, full });
     let child: ChildProcess;
+    const startedAt = Date.now();
     try {
       child = spawn(shell.file, shell.args(command), {
         cwd,
@@ -836,11 +856,14 @@ function runShell(command: string, cwd: string, ctx: ToolContext): Promise<{ out
         stdio: ['ignore', 'pipe', 'pipe'],
       });
     } catch (e) {
-      resolve(`Failed to start the command: ${(e as Error).message}`);
+      done({ output: `Failed to start the command: ${(e as Error).message}` });
       return;
     }
     const collector = new OutputCollector(ctx.maxOutputChars);
+    let settled = false;
     const onData = (b: Buffer) => {
+      // Programs left running keep writing: their output is read (so they never block on it) and dropped.
+      if (settled) return;
       const s = b.toString('utf8').replace(ANSI, '');
       collector.push(s);
       ctx.onOutput?.(s);
@@ -848,45 +871,89 @@ function runShell(command: string, cwd: string, ctx: ToolContext): Promise<{ out
     child.stdout?.on('data', onData);
     child.stderr?.on('data', onData);
 
-    let stopReason: string | undefined;
-    const stop = (reason: string) => {
-      if (stopReason) return;
-      stopReason = reason;
-      killTree(child);
-    };
-    const timer = setTimeout(() => stop(`timed out after ${ctx.commandTimeoutSeconds}s and was stopped`), ctx.commandTimeoutSeconds * 1000);
-    const onAbort = () => stop('was cancelled by the user');
-    ctx.signal.addEventListener('abort', onAbort, { once: true });
-
-    let settled = false;
-    const finish = (text: string, full?: string) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      ctx.signal.removeEventListener('abort', onAbort);
-      resolve(text, full);
-    };
-    child.on('error', (err) => finish(`Failed to start the command with ${shell.label}: ${err.message}`));
-    child.on('close', (code, signal) => {
-      const status = stopReason ? `The command ${stopReason}.` : `Exit code: ${code ?? signal ?? 'unknown'}`;
+    const timers: NodeJS.Timeout[] = [];
+    const later = (ms: number, fn: () => void) => timers.push(setTimeout(fn, ms));
+    const result = (status: string, note?: string): ShellResult => {
       const out = collector.text().trim();
-      const full = collector.dropped ? `${status}\n${collector.full.trim()}` : undefined;
-      finish(`${status}\n${out || '(no output)'}`, full);
+      return { output: `${status}\n${out || '(no output)'}`, full: collector.dropped ? `${status}\n${collector.full.trim()}` : undefined, note };
+    };
+    const finish = (r: ShellResult): boolean => {
+      if (settled) return false;
+      settled = true;
+      timers.forEach(clearTimeout);
+      ctx.signal.removeEventListener('abort', onAbort);
+      ctx.stopCommand?.removeEventListener('abort', onStopCommand);
+      ctx.keepRunning?.removeEventListener('abort', onKeepRunning);
+      done(r);
+      return true;
+    };
+
+    let shellEnded = false;
+    let stopReason: string | undefined;
+    let leaving = false;
+    const stop = (reason: string) => {
+      if (stopReason || settled) return;
+      stopReason = reason;
+      if (!shellEnded) killTree(child);
+      // A program whose shell has ended is not found through the shell: look it up (Windows) or stop its group.
+      later(shellEnded ? 0 : 1_500, () => {
+        if (!settled && child.pid) void killLeftovers(child.pid, startedAt);
+      });
+      // Never wait forever for output that something still holds open.
+      later(STOP_GIVE_UP_MS, () => {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        finish(result(`The command ${reason}.`, 'Note: some programs it started may still be running; they could not be stopped.'));
+      });
+    };
+
+    /** Reports now and lets the command run on: its shell ended with programs still running, or the user chose so. */
+    const leaveRunning = async (why: 'ended' | 'user') => {
+      if (settled || stopReason || leaving) return;
+      leaving = true;
+      const programs = child.pid ? descendantsOf(await listProcesses(), child.pid, startedAt) : [];
+      if (settled || stopReason) return; // the output closed meanwhile, or the command was stopped
+      const shellAlive = isRunning(child);
+      const listed = shellAlive && why === 'user' && child.pid ? [{ pid: child.pid, ppid: 0, created: 0, name: path.basename(shell.file) }, ...programs] : programs;
+      const { text, count } = describePrograms(listed);
+      const hint = child.pid ? stopHint(child.pid, listed) : '';
+      let status: string;
+      let note: string;
+      if (why === 'user') {
+        status = 'The command is still running: the user chose to continue without waiting for it to finish.';
+        note = `Note: the command keeps running in the background${text ? `: ${text}` : ''}. Its output from here on is not shown.${hint ? ` Stop it when it is no longer needed: ${hint}` : ''}`;
+      } else {
+        status = `Exit code: ${child.exitCode ?? child.signalCode ?? 'unknown'}`;
+        const one = count === 1;
+        note = count
+          ? `Note: the command ended, but ${one ? 'a program it started is' : 'programs it started are'} still running in the background: ${text}. ` +
+            `${one ? 'It was' : 'They were'} left running; ${one ? 'its' : 'their'} output from here on is not shown.` +
+            `${hint ? ` Stop ${one ? 'it' : 'them'} when no longer needed: ${hint}` : ''}`
+          : 'Note: the command ended, but a program it started kept its output open, so it may still be running in the background.';
+      }
+      if (finish(result(status, note))) keepInBackground(child, startedAt);
+    };
+
+    later(ctx.commandTimeoutSeconds * 1000, () => stop(`timed out after ${ctx.commandTimeoutSeconds}s and was stopped`));
+    const onAbort = () => stop('was cancelled by the user');
+    const onStopCommand = () => stop('was stopped by the user');
+    const onKeepRunning = () => void leaveRunning('user');
+    ctx.signal.addEventListener('abort', onAbort, { once: true });
+    ctx.stopCommand?.addEventListener('abort', onStopCommand, { once: true });
+    ctx.keepRunning?.addEventListener('abort', onKeepRunning, { once: true });
+    if (ctx.signal.aborted) onAbort();
+
+    child.on('error', (err) => finish({ output: `Failed to start the command with ${shell.label}: ${err.message}` }));
+    child.on('exit', () => {
+      shellEnded = true;
+      // The output normally closes right after the shell ends; if it does not, a program the command started
+      // (in the background, or one PowerShell stopped reading from) still holds it.
+      if (!stopReason) later(ctx.exitGraceMs ?? EXIT_GRACE_MS, () => void leaveRunning('ended'));
+    });
+    child.on('close', (code, signal) => {
+      finish(result(stopReason ? `The command ${stopReason}.` : `Exit code: ${code ?? signal ?? 'unknown'}`));
     });
   });
-}
-
-function killTree(child: ChildProcess): void {
-  if (!child.pid) return;
-  if (process.platform === 'win32') {
-    spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }).on('error', () => child.kill());
-  } else {
-    try {
-      process.kill(-child.pid, 'SIGTERM');
-    } catch {
-      child.kill('SIGTERM');
-    }
-  }
 }
 
 /** Keeps the beginning and the end of long command output (plus the complete text, up to a limit). */

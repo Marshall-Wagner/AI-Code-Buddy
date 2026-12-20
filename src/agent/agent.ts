@@ -348,6 +348,10 @@ export class Agent implements vscode.Disposable {
   private prepareCancelled = false;
   private readonly approvals = new Map<string, (r: ApprovalResult) => void>();
   private readonly clients = new Map<string, ChatClient>();
+  /** Running commands by tool card: the chat can stop one, or let the task continue while it runs. */
+  private readonly commandControls = new Map<string, { stop: AbortController; keep: AbortController }>();
+  /** How long a command's output may stay open after its shell ended (shorter in tests). */
+  private readonly commandExitGraceMs?: number;
 
   private poster: (msg: ToWebview) => void = () => undefined;
   private isViewVisible: () => boolean = () => false;
@@ -360,10 +364,17 @@ export class Agent implements vscode.Disposable {
     private readonly profiles: ProfileStore,
     private readonly diff: DiffPreview,
     private readonly log: vscode.OutputChannel,
-    options: { pathGuardIO?: PathGuardIO; homeDir?: string; historyDir?: string; isLocalServer?: (profile: ProviderProfile) => boolean } = {},
+    options: {
+      pathGuardIO?: PathGuardIO;
+      homeDir?: string;
+      historyDir?: string;
+      isLocalServer?: (profile: ProviderProfile) => boolean;
+      commandExitGraceMs?: number;
+    } = {},
   ) {
     // The PATH guard reads the Windows registry and rules are read from the home folder; tests inject fakes.
     this.pathIO = options.pathGuardIO ?? (process.platform === 'win32' ? windowsPathIO : undefined);
+    this.commandExitGraceMs = options.commandExitGraceMs;
     this.homeDir = options.homeDir ?? os.homedir();
     // Tests run their fake "cloud" server on this computer.
     this.isLocalServer = options.isLocalServer ?? ((p) => p.kind === 'lmstudio' || isLocalUrl(p.baseUrl) || isLanUrl(p.baseUrl));
@@ -2090,6 +2101,9 @@ export class Agent implements vscode.Disposable {
         : undefined;
     const problemsBefore = editTarget ? errorDiagnostics(editTarget) : [];
 
+    // The chat's "Stop command" and "Continue while running" buttons.
+    const control = name === 'run_command' ? { stop: new AbortController(), keep: new AbortController() } : undefined;
+    if (control) this.commandControls.set(item.id, control);
     try {
       const small = this.smallContext(settings);
       const outcome: ToolResult = await executeTool(name, args, {
@@ -2106,6 +2120,9 @@ export class Agent implements vscode.Disposable {
             signal,
           ),
         onOutput: (chunk) => this.appendItem(item.id, 'output', chunk),
+        stopCommand: control?.stop.signal,
+        keepRunning: control?.keep.signal,
+        exitGraceMs: this.commandExitGraceMs,
       });
       // The chat shows everything; the model gets a short excerpt and an id to fetch the rest.
       const forUi = outcome.fullOutput ?? outcome.output;
@@ -2115,7 +2132,7 @@ export class Agent implements vscode.Disposable {
         if (full.length > limit) outcome.output = this.offload(name, args, full, small ? 1800 : Math.floor(maxOutputChars * 0.6));
       }
       // Notes for the model (and the chat) about side effects of the call.
-      const notes: string[] = [];
+      const notes: string[] = outcome.note ? [outcome.note] : [];
       if (pathBefore && !outcome.rejected) {
         const note = await this.checkPathAfterCommand(pathBefore, settings);
         if (note) {
@@ -2144,7 +2161,16 @@ export class Agent implements vscode.Disposable {
       const msg = errorMessage(e);
       this.updateItem(item.id, { status: 'error', output: msg });
       return { output: `Error: ${msg}` };
+    } finally {
+      this.commandControls.delete(item.id);
     }
+  }
+
+  /** The chat's buttons on a running command: stop it (the task goes on), or continue while it keeps running. */
+  controlCommand(id: string, action: 'stop' | 'keep'): void {
+    const control = this.commandControls.get(id);
+    if (!control) return;
+    (action === 'stop' ? control.stop : control.keep).abort();
   }
 
   /** Keeps a long output outside the context and returns the short version the model sees. */

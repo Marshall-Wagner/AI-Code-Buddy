@@ -1207,6 +1207,16 @@ details > summary {
   white-space: nowrap;
 }
 
+/* Stop command / Continue while running */
+.tool-run {
+  margin: 4px 0 2px;
+}
+
+.tool-run button {
+  font-size: 11px;
+  padding: 2px 8px;
+}
+
 pre.cmdline {
   white-space: pre-wrap;
   word-break: break-all;
