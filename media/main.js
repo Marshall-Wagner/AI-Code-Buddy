@@ -52,6 +52,7 @@
     modeMenu: $('modeMenu'),
     costBtn: $('costBtn'),
     stSmall: $('stSmall'),
+    stTimes: $('stTimes'),
     stSmallHint: $('stSmallHint'),
     priceSection: $('priceSection'),
     prModel: $('prModel'),
@@ -442,6 +443,71 @@
   }
 
   // ------------------------------------------------------------------------------------------
+  // Times
+
+  /** When an item was created: its id starts with the time in base 36 (addItem in agent.ts). @param {any} item */
+  function itemTime(item) {
+    const m = /^([0-9a-z]+)-/.exec(String((item && item.id) || ''));
+    const t = m ? parseInt(m[1], 36) : NaN;
+    // Between 2020 and tomorrow; anything else is not a time.
+    return t > 1577836800000 && t < Date.now() + 86400000 ? t : undefined;
+  }
+
+  /** "3:09 PM" today, "Yesterday, 3:09 PM", "Dec 18, 3:09 PM", "Dec 18, 2025, 3:09 PM". @param {number} t */
+  function shortTime(t) {
+    const d = new Date(t);
+    const now = new Date();
+    const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+    if (d.toDateString() === now.toDateString()) return time;
+    const yesterday = new Date(now);
+    yesterday.setDate(now.getDate() - 1);
+    if (d.toDateString() === yesterday.toDateString()) return 'Yesterday, ' + time;
+    /** @type {Intl.DateTimeFormatOptions} */
+    const day = d.getFullYear() === now.getFullYear() ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' };
+    return d.toLocaleDateString(undefined, day) + ', ' + time;
+  }
+
+  /** "Saturday, December 20, 2026 at 3:09:46 PM". @param {number} t */
+  function fullTime(t) {
+    return new Date(t).toLocaleString(undefined, { dateStyle: 'full', timeStyle: 'medium' });
+  }
+
+  /** "40 ms", "3.3 s", "12 s", "2 min 5 s", "1 h 3 min". @param {number} ms */
+  function duration(ms) {
+    if (ms < 1000) return Math.max(0, Math.round(ms)) + ' ms';
+    const s = ms / 1000;
+    if (s < 10) return s.toFixed(1) + ' s';
+    const total = Math.round(s);
+    if (total < 60) return total + ' s';
+    const min = Math.floor(total / 60);
+    if (min < 60) return min + ' min ' + (total % 60) + ' s';
+    return Math.floor(min / 60) + ' h ' + (min % 60) + ' min';
+  }
+
+  /** Fills an item's time label; a tool card's tooltip also says how long it took. @param {HTMLElement} el @param {any} item */
+  function setTime(el, item) {
+    const t = itemTime(item);
+    el.hidden = !t;
+    if (!t) return;
+    el.textContent = shortTime(t);
+    let title = fullTime(t);
+    if (item.type === 'tool') {
+      const start = item.started || t;
+      if (item.ended && item.ended >= start) title += '\nTook ' + duration(item.ended - start);
+      else if (item.status === 'running') title += '\nRunning';
+    }
+    el.title = title;
+  }
+
+  /** A new time label. @param {any} item @param {string} [extra] class */
+  function timeLabel(item, extra = '') {
+    const el = document.createElement('span');
+    el.className = 'item-time' + (extra ? ' ' + extra : '');
+    setTime(el, item);
+    return el;
+  }
+
+  // ------------------------------------------------------------------------------------------
   // Conversation items
 
   /** @param {any} item @param {boolean} [autoScroll] */
@@ -529,6 +595,7 @@
           }
           bubble.appendChild(row);
         }
+        node.appendChild(timeLabel(item, 'block-time'));
         break;
       }
       case 'assistant':
@@ -544,6 +611,7 @@
           escapeHtml(item.text).replace(/\n/g, '<br>') +
           '</div>' +
           (item.details ? '<details><summary>Details</summary><div class="md">' + renderMarkdown(item.details) + '</div></details>' : '');
+        /** @type {HTMLElement} */ (node.querySelector('.notice-text')).appendChild(timeLabel(item, 'inline-time'));
         const actions = [...(item.action ? [item.action] : []), ...(item.actions || [])];
         if (actions.length) {
           const row = document.createElement('div');
@@ -570,6 +638,7 @@
     if (!node.firstChild) {
       node.innerHTML =
         '<details class="reasoning" hidden><summary>Thinking</summary><div class="reasoning-body"></div></details><div class="md"></div>';
+      node.appendChild(timeLabel(item, 'block-time'));
     }
     const details = /** @type {HTMLDetailsElement} */ (node.querySelector('.reasoning'));
     const body = /** @type {HTMLElement} */ (node.querySelector('.reasoning-body'));
@@ -630,7 +699,7 @@
     if (!node.firstChild) {
       node.innerHTML =
         '<div class="tool-head"><span class="tool-name"></span><span class="tool-summary"></span>' +
-        '<button class="link-btn tool-copy" title="Copy the command" hidden>Copy</button><span class="badge"></span></div>' +
+        '<button class="link-btn tool-copy" title="Copy the command" hidden>Copy</button><span class="item-time tool-time"></span><span class="badge"></span></div>' +
         '<div class="approval" hidden><div class="approval-note"></div>' +
         '<textarea class="feedback" rows="2" placeholder="Optional feedback for the agent"></textarea>' +
         '<div class="buttons"><button class="approve">Approve</button><button class="secondary reject">Reject</button></div></div>' +
@@ -674,6 +743,7 @@
     summary.textContent = item.summary;
     summary.title = item.summary;
     /** @type {HTMLElement} */ (node.querySelector('.badge')).textContent = /** @type {any} */ (STATUS_LABELS)[item.status] || item.status;
+    setTime(/** @type {HTMLElement} */ (node.querySelector('.tool-time')), item);
 
     const approval = /** @type {HTMLElement} */ (node.querySelector('.approval'));
     approval.hidden = item.status !== 'approval';
@@ -800,6 +870,8 @@
     if (!isFocused(ui.stDefaultCtx)) ui.stDefaultCtx.value = String(s.defaultContextWindow);
     if (!isFocused(ui.stMaxOut)) ui.stMaxOut.value = String(s.maxOutputTokens);
     ui.stSmall.value = s.smallContextMode || 'auto';
+    ui.stTimes.checked = s.showTimestamps !== false;
+    document.body.classList.toggle('no-times', s.showTimestamps === false);
     if (!isFocused(ui.prDisplay)) setCurrencyOptions(ui.prDisplay, s.costCurrency || 'USD');
     // The system prompt box keeps unsaved typing.
     if (!promptDirty) {
@@ -1697,6 +1769,10 @@
       state.settings.smallContextMode = ui.stSmall.value;
       renderUsage();
     }
+  });
+  ui.stTimes.addEventListener('change', () => {
+    post({ type: 'setting', key: 'showTimestamps', value: ui.stTimes.checked });
+    document.body.classList.toggle('no-times', !ui.stTimes.checked);
   });
   ui.openVsSettings.addEventListener('click', () => post({ type: 'openVsSettings' }));
 

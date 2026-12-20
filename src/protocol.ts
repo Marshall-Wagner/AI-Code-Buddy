@@ -79,6 +79,10 @@ export interface UiTool {
   approvalWarning?: string;
   /** An older card whose output and arguments are shortened here to save memory (the full text is kept). */
   shortened?: boolean;
+  /** When the tool finished (ms since 1970); it started at the time in its id, or when it was approved. */
+  ended?: number;
+  /** When the user approved it (ms since 1970). */
+  started?: number;
 }
 export interface UiNotice {
   id: string;
@@ -170,6 +174,8 @@ export interface UiSettings {
   costCurrency: string;
   /** How much of each currency one US dollar buys. */
   exchangeRates: Record<string, number>;
+  /** The chat shows when each message was sent (the time comes from the item id). */
+  showTimestamps: boolean;
 }
 
 export interface StateView {

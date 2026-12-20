@@ -1207,6 +1207,31 @@ details > summary {
   white-space: nowrap;
 }
 
+/* Times: small and muted, and never part of copied text */
+.item-time {
+  font-size: 10px;
+  opacity: 0.6;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.item-time.block-time {
+  display: block;
+  margin-top: 2px;
+}
+
+.item-user .item-time.block-time {
+  text-align: right;
+}
+
+.item-time.inline-time {
+  margin-left: 8px;
+}
+
+.no-times .item-time {
+  display: none;
+}
+
 /* Stop command / Continue while running */
 .tool-run {
   margin: 4px 0 2px;

@@ -16,9 +16,9 @@ What it does:
 
 ## Install
 
-Download ai-code-buddy-1.0.2.vsix from the Releases page and install it:
+Download ai-code-buddy-1.1.0.vsix from the Releases page and install it:
 
-    codium --install-extension ai-code-buddy-1.0.2.vsix   # or: code --install-extension ...
+    codium --install-extension ai-code-buddy-1.1.0.vsix   # or: code --install-extension ...
 
 Then reload every open window with Developer: Reload Window.
 
@@ -322,6 +322,10 @@ Stop and errors pause the queue, and so does a message that can't run yet, for e
 
 Select text in the chat and press Ctrl+C, or use the right-click menu. A single line is copied without a line break at the end, so a command you paste into a terminal waits for Enter. Code blocks have a Copy button, and so do run_command cards, whose Details also show the command as plain text.
 
+### Times
+
+Each message, reply, tool step and notice shows the time it was sent: just the time for today, "Yesterday" or the date for older ones. Hover over a time to see the full date. On a tool step, the hover text also says how long the step took, without the time it spent waiting for your approval. Chats from earlier versions show times as well. The times aren't copied along with chat text you select. To hide them, untick "Show the time of each message" under Chat view in the settings panel (⚙), or set aiCodeBuddy.showTimestamps to false.
+
 ### Images
 
 Click Image, paste with Ctrl+V, or hold Shift while dropping image files onto the input box. You can attach up to six images per message, and large images are scaled down to 1568 pixels on the long side. They're sent in the OpenAI vision format, which LM Studio vision models such as Qwen2.5-VL, Gemma 3 and LLaVA accept. If LM Studio reports that the selected model can't handle images, you'll see a warning.
@@ -354,7 +358,7 @@ Type / in the input box to see the list.
 
 ## Settings
 
-All settings are under aiCodeBuddy.\* (Settings > Extensions > AI Code Buddy). They cover the mode, compaction, the default context window, output tokens, temperature, auto-approve, the diff preview, error checks after edits, the Windows PATH guard, tool step and command limits, the command shell, saving chats, the history size, the system prompt and the icon. The models for Plan, Act and the fallback are stored with your connection profiles and are changed in the setup wizard.
+All settings are under aiCodeBuddy.\* (Settings > Extensions > AI Code Buddy). They cover the mode, compaction, the default context window, output tokens, temperature, auto-approve, the diff preview, error checks after edits, the Windows PATH guard, tool step and command limits, the command shell, saving chats, the history size, the system prompt, the times in the chat and the icon. The models for Plan, Act and the fallback are stored with your connection profiles and are changed in the setup wizard.
 
 ## Limitations
 

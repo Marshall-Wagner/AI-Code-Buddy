@@ -45,6 +45,7 @@ const UI_KEYS: Record<keyof UiSettings, string> = {
   smallContextMode: 'smallContextMode',
   costCurrency: 'costCurrency',
   exchangeRates: 'exchangeRates',
+  showTimestamps: 'showTimestamps',
 };
 
 export function getSettings(): AgentSettings {
@@ -85,6 +86,7 @@ export function getSettings(): AgentSettings {
     showDiffBeforeEdits: c.get<boolean>('showDiffBeforeEdits', true),
     costCurrency: parseCurrency(c.get<string>('costCurrency')) ?? BASE_CURRENCY,
     exchangeRates: parseRates(c.get<unknown>('exchangeRates')),
+    showTimestamps: c.get<boolean>('showTimestamps', true) !== false,
   };
 }
 
@@ -106,6 +108,7 @@ export function uiSettings(s: AgentSettings = getSettings()): UiSettings {
     smallContextMode: s.smallContextMode,
     costCurrency: s.costCurrency,
     exchangeRates: s.exchangeRates,
+    showTimestamps: s.showTimestamps,
   };
 }
 
@@ -136,7 +139,7 @@ export async function rememberChatSaveSettings(folder: string, format: ChatForma
 
 /** Settings VS Code only reads from user settings (scope "application"). */
 function isApplicationSetting(key: string): boolean {
-  return key.startsWith('autoApprove.') || key === 'icon' || key === 'costCurrency' || key === 'exchangeRates';
+  return key.startsWith('autoApprove.') || key === 'icon' || key === 'costCurrency' || key === 'exchangeRates' || key === 'showTimestamps';
 }
 
 /**

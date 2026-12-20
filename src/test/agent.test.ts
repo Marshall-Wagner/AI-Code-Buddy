@@ -2098,3 +2098,32 @@ test('programs of an ended shell are found by parent id, not mixed up with older
   assert.equal(stopHint(5, descendantsOf(all, 5, t, 'win32'), 'win32'), 'taskkill /T /F /PID 20 /PID 21 /PID 23');
   assert.equal(stopHint(5, [], 'linux'), 'kill -- -5');
 });
+
+test('chat times: items carry their creation time in the id; a tool card records when it was approved and when it finished', async () => {
+  delete mock.settings['aiCodeBuddy.autoApprove.fileEdits'];
+  const { agent, posted } = await makeAgent();
+  assert.equal(posted.filter((m) => m.type === 'state' || m.type === 'init').at(-1).state.settings.showTimestamps, true, 'shown by default');
+  const before = Date.now();
+  script = [{ tools: [{ name: 'write_file', args: { path: 'a.txt', content: 'x' } }] }, { text: 'Done.' }];
+  const done = agent.send('Write a.txt');
+  const id = (await waitForApproval(posted))!;
+  await new Promise((r) => setTimeout(r, 120)); // the user takes a moment to approve
+  const approvedAt = Date.now();
+  agent.resolveApproval(id, true);
+  await done;
+
+  const tool = (agent as any).items.find((i: any) => i.id === id);
+  // The time in the id (read by the chat view) is when the card was added.
+  const created = parseInt(id.split('-')[0], 36);
+  assert.ok(created >= before && created <= approvedAt);
+  assert.ok(tool.started >= approvedAt, 'approval time recorded');
+  assert.ok(tool.ended >= tool.started, 'end time recorded');
+  assert.ok(posted.some((m) => m.type === 'item/update' && m.id === id && typeof m.patch.ended === 'number'), 'the view gets the end time');
+  for (const item of (agent as any).items) assert.ok(Math.abs(parseInt(item.id.split('-')[0], 36) - before) < 60_000, `${item.type} id starts with its time`);
+
+  // The switch in the chat panel is a user-wide setting.
+  const { updateUiSetting } = require('../settings') as typeof import('../settings');
+  await updateUiSetting('showTimestamps', false);
+  assert.equal(mock.settings['aiCodeBuddy.showTimestamps'], false);
+  agent.dispose();
+});

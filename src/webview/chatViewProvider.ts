@@ -399,6 +399,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     <div id="projectInfo" class="hint"></div>
     <div class="buttons"><button id="showRules" class="secondary">Show details</button></div>
 
+    <div class="panel-head"><h3>Chat view</h3></div>
+    <label class="check"><input id="stTimes" type="checkbox"> Show the time of each message</label>
+    <div class="hint">Hover over a time to see the full date. Tool steps also show how long they took.</div>
+
     <div class="panel-head"><h3>Icon</h3></div>
     <div id="iconGrid" class="icon-grid" role="radiogroup" aria-label="Robot icon"></div>
     <div class="buttons"><button id="iconCustom" class="secondary">Custom image…</button></div>

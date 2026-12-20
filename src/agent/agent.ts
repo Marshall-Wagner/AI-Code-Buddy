@@ -2899,6 +2899,7 @@ export class Agent implements vscode.Disposable {
   }
 
   private addItem<T extends UiItem>(item: Omit<T, 'id'>): T {
+    // The id starts with the creation time: the chat shows it (media/main.js, itemTime), also for older chats.
     const full = { ...item, id: `${Date.now().toString(36)}-${(this.idCounter++).toString(36)}` } as T;
     this.items.push(full);
     this.itemIndex.set(full.id, full);
@@ -2913,6 +2914,11 @@ export class Agent implements vscode.Disposable {
   private updateItem(id: string, patch: ItemPatch): void {
     const item = this.itemIndex.get(id);
     if (!item) return;
+    // A tool card remembers when it finished, and when it was approved, for how long it took (without the wait).
+    if (item.type === 'tool' && !item.ended && 'status' in patch && patch.status) {
+      if (patch.status === 'running' && item.status === 'approval') patch = { ...patch, started: Date.now() };
+      else if (patch.status !== 'running' && patch.status !== 'approval') patch = { ...patch, ended: Date.now() };
+    }
     Object.assign(item, patch);
     this.post({ type: 'item/update', id, patch: patch as Record<string, unknown> });
   }
