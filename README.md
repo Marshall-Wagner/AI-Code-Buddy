@@ -9,20 +9,29 @@ What it does:
 - Plan, Act and Chat modes, each with its own model if you want
 - Detect each model's context window and compact the conversation before it fills up
 - Make small context windows (around 32K) usable with output offloading, file outlines and summaries
-- Keep a chat history, optionally encrypted with a passphrase
+- Keep a chat history, optionally encrypted with a passphrase, and back everything up to one file
 - Estimate what each chat costs, in the currency you choose, with prices from the provider or ones you enter
 - Handle images for vision models, slash commands such as /code-review and /fix, and saving chats as Markdown or JSON
 - Store API keys in VS Code's secret storage, never in settings files
 
 ## Install
 
-Download ai-code-buddy-0.8.0.vsix from the Releases page and install it:
+Download ai-code-buddy-1.0.0.vsix from the Releases page and install it:
 
-    codium --install-extension ai-code-buddy-0.8.0.vsix   # or: code --install-extension ...
+    codium --install-extension ai-code-buddy-1.0.0.vsix   # or: code --install-extension ...
 
 Then reload every open window with Developer: Reload Window.
 
-Until version 0.6.1 the extension was called Local AI Agent. Its internal ID is still local.local-ai-agent and its settings are still named localAgent.\*, so an upgrade keeps your connections, API keys, settings and chats.
+### Upgrading from a version before 1.0
+
+Version 1.0 gave the extension its own ID (marshall-wagner.ai-code-buddy) and setting names (aiCodeBuddy.\*). Before that it was local.local-ai-agent, and until 0.6.1 it was called Local AI Agent. VSCodium treats the new ID as a separate extension that starts empty, so move your data over with a backup:
+
+1. In the old version, 0.9.0 or later, open the settings panel (⚙) and click Export backup. Choose to include your API keys if you want them moved too.
+2. Install 1.0 and reload the window.
+3. In the setup wizard, click "Restore from a backup", or use Import backup in the settings panel, and pick the file.
+4. Uninstall the old version (its name in the Extensions list is also AI Code Buddy, with the ID local.local-ai-agent).
+
+Your own settings are copied to the new names automatically the first time 1.0 starts. If a project has settings of its own in .vscode/settings.json, you're asked whether to copy those too. Rules, skills and session notes in .local-agent folders keep working; new ones go into .ai-code-buddy folders.
 
 To build it yourself:
 
@@ -108,7 +117,7 @@ A badly written command can permanently break the Windows PATH. The classic exam
 
 - Commands that permanently change PATH or other environment variables (setx, registry edits, SetEnvironmentVariable) always ask for approval, even with auto-approve on. Changing $env:PATH or set PATH= for a single command is fine.
 - The user and system PATH are read from the registry before and after each command. New entries are simply reported. Damage, such as a literal %PATH%, a cut-off value, entries copied from the other PATH or entries removed, is undone automatically and the fallback model takes over. Both values are written to the output channel.
-- localAgent.windowsPathGuard can be restore (the default), warn or off. Restoring the system PATH needs administrator rights. If that fails, you're told, and the old value is in the output channel.
+- aiCodeBuddy.windowsPathGuard can be restore (the default), warn or off. Restoring the system PATH needs administrator rights. If that fails, you're told, and the old value is in the output channel.
 
 ## Context management
 
@@ -139,7 +148,7 @@ If the server still says the prompt is too long, the agent learns the real limit
 
 ### Small context windows
 
-With a 32K window, file contents and command output fill most of the space. These extra measures switch on automatically for windows of 48K tokens or less. You can set them to Auto, Always on or Off in the settings panel (⚙) under Context management, or with localAgent.smallContextMode (Small Context Mode in VS Code's settings). The line under the context meter says "small-context mode" while they're active.
+With a 32K window, file contents and command output fill most of the space. These extra measures switch on automatically for windows of 48K tokens or less. You can set them to Auto, Always on or Off in the settings panel (⚙) under Context management, or with aiCodeBuddy.smallContextMode (Small Context Mode in VS Code's settings). The line under the context meter says "small-context mode" while they're active.
 
 - Long command, search and listing output is replaced by a short excerpt with line numbers: the first and last lines, plus any line that looks like an error. The full output is kept aside, and the model can read parts of it with read_output. The chat still shows all of it.
 - Reading a large file returns an outline of its functions and classes with line numbers, and the model then reads only the parts it needs. find_symbol finds definitions through VS Code's symbol search.
@@ -150,7 +159,7 @@ With a 32K window, file contents and command output fill most of the space. Thes
 
 ### Session notes
 
-The model keeps notes on the task with update_task_notes: the goal, the plan and how far along it is, important facts and the files it changed. They're saved to .local-agent/session-notes.md in the workspace (localAgent.sessionNotesFile; leave it empty to keep them in memory only). After each compaction the notes are put back in front of the model, and a new task starts with the notes from the previous one, so work can carry on across tasks and restarts.
+The model keeps notes on the task with update_task_notes: the goal, the plan and how far along it is, important facts and the files it changed. They're saved to .ai-code-buddy/session-notes.md in the workspace. The setting is aiCodeBuddy.sessionNotesFile; leave it empty to keep the notes in memory only. A project that already has .local-agent/session-notes.md from before 1.0 keeps using that file. After each compaction the notes are put back in front of the model, and a new task starts with the notes from the previous one, so work can carry on across tasks and restarts.
 
 You can read or edit the file at any time, and /notes opens it. The agent only uses notes it wrote itself or that you approved. If the file was changed outside the agent, for example because it came with a cloned repository, a notice asks you to check it first. In untrusted folders the notes stay in memory.
 
@@ -160,16 +169,18 @@ Rules are instructions added to every request. They're read from:
 
 | Location | Applies to |
 |---|---|
-| ~/.local-agent/rules/\*.md | All your projects |
+| ~/.ai-code-buddy/rules/\*.md | All your projects |
 | AGENTS.md in the project root | This project, in trusted folders |
 | A .clinerules file or .clinerules/\*.md | This project, in trusted folders (existing Cline rules work as they are) |
-| .local-agent/rules/\*.md | This project, in trusted folders |
+| .ai-code-buddy/rules/\*.md | This project, in trusted folders |
 
 Rules can take up to about 12% of the context window (8% for small windows) and are cut off with a warning beyond that. The settings panel shows how many tokens they use.
 
-A skill is a folder with a SKILL.md file: a name and description in the frontmatter, then the instructions, plus any other files it needs. Only the name and description go into the prompt, and the model loads a skill with load_skill when the task calls for it, so unused skills cost almost nothing. Skills are read from ~/.local-agent/skills/NAME/ and, in trusted folders, from .local-agent/skills/NAME/ and .claude/skills/NAME/. A project skill replaces a personal one with the same name.
+A skill is a folder with a SKILL.md file: a name and description in the frontmatter, then the instructions, plus any other files it needs. Only the name and description go into the prompt, and the model loads a skill with load_skill when the task calls for it, so unused skills cost almost nothing. Skills are read from ~/.ai-code-buddy/skills/NAME/ and, in trusted folders, from .ai-code-buddy/skills/NAME/ and .claude/skills/NAME/. A project skill replaces a personal one with the same name.
 
-Rules and skills are read again before each message, so changes apply right away. /rules shows what's loaded, and localAgent.projectRules turns project rules off.
+Before version 1.0 these folders were called .local-agent. Where no .ai-code-buddy folder exists, the .local-agent one is still read; once you create .ai-code-buddy, only that one is used.
+
+Rules and skills are read again before each message, so changes apply right away. /rules shows what's loaded, and aiCodeBuddy.projectRules turns project rules off.
 
 ## Workspace trust
 
@@ -219,7 +230,7 @@ Each chat is saved to the history after every reply, together with the folder or
 - "Open workspace" opens the chat's folder, in a new window if this one already has a folder open, and continues the chat there. It's greyed out if the folder no longer exists. To make this work, the extension starts with every window, but it doesn't contact any server until you open its view.
 - Deleting a chat takes two clicks. "Delete all chats…" keeps the chat you have open. If you delete the open chat, it stays on screen and only goes back into the history if you continue it.
 
-The history is kept in the extension's global storage, one file per chat, so several windows can save at the same time without overwriting each other. If two windows continue the same chat, the second one is saved as a separate copy. localAgent.chatHistory.maxEntries sets how many chats are kept (300 by default; 0 turns the history off).
+The history is kept in the extension's global storage, one file per chat, so several windows can save at the same time without overwriting each other. If two windows continue the same chat, the second one is saved as a separate copy. aiCodeBuddy.chatHistory.maxEntries sets how many chats are kept (300 by default; 0 turns the history off).
 
 ### Encrypting the history
 
@@ -238,9 +249,26 @@ Chats you save as files yourself aren't encrypted. Copies written before you tur
 
 Click Save, the save icon at the top of the view, or type /save. Choose a folder (relative paths are inside the workspace, and ~ is your home folder) and a file name. If you leave the name empty, a generated one such as chat-2026-12-18-1432-fix-the-parser.md is used. Markdown gives you a readable transcript, and JSON also includes the exact conversation sent to the model. API keys are never saved.
 
-Generated names follow localAgent.chatFileNameTemplate, which defaults to chat-{date}-{time}-{title}. You can use {date}, {time}, {title} (the first words of the task) and {workspace}.
+Generated names follow aiCodeBuddy.chatFileNameTemplate, which defaults to chat-{date}-{time}-{title}. You can use {date}, {time}, {title} (the first words of the task) and {workspace}.
 
 With "Automatically save this chat after every reply" turned on, each chat gets its own file, updated after every reply, and New task starts a new file. The folder, format and auto-save choice are remembered.
+
+## Backup
+
+The Backup section of the settings panel, or the commands "AI Code Buddy: Export Backup…" and "AI Code Buddy: Import Backup…", save everything to one file and bring it back, for example on another computer or after reinstalling.
+
+A backup contains your connections, the Plan, Act and fallback models, prices, your user settings for the extension, the chat history and your own icon image. Encrypted chats are copied as they are, so they stay encrypted and open with the same passphrase.
+
+API keys are only included if you choose to protect them with a passphrase when you export. You need that passphrase to import them. Without it, the backup has no keys and you enter them again after importing.
+
+Importing adds to what you already have:
+
+- Connections from the backup are added. One with the same ID as yours is replaced.
+- The model choices and settings in the backup replace yours.
+- Into an empty history, the chats are copied as they are. Into a history that already has chats, they're added, and you're asked for their passphrase if they're encrypted. A chat that's newer on this computer is kept.
+- If your history is encrypted and locked, unlock it first.
+
+Settings in a project's .vscode/settings.json aren't part of a backup, since they belong to the project.
 
 ## More features
 
@@ -260,7 +288,7 @@ If none of these has a price, the chat tells you so the first time you use the m
 
 Each model's prices can be in any currency: pick it next to the price fields, for example CNY for a provider that bills in yuan or JPY for one that bills in yen. Prices from provider model lists and costs reported by OpenRouter are in US dollars.
 
-"Show costs in" sets the currency for the cost next to the token count and in the history list. When prices and the display use different currencies, the extension needs an exchange rate, entered as how much of each currency one US dollar buys (1 USD = 7.1 CNY). The panel shows a field for each rate it needs. Until a rate is set, the amounts are shown side by side, such as CN¥12.00 + $0.40. A chat priced in one currency and shown in that same currency needs no rate. Rates aren't fetched from the internet, so update them now and then. The settings are localAgent.costCurrency and localAgent.exchangeRates.
+"Show costs in" sets the currency for the cost next to the token count and in the history list. When prices and the display use different currencies, the extension needs an exchange rate, entered as how much of each currency one US dollar buys (1 USD = 7.1 CNY). The panel shows a field for each rate it needs. Until a rate is set, the amounts are shown side by side, such as CN¥12.00 + $0.40. A chat priced in one currency and shown in that same currency needs no rate. Rates aren't fetched from the internet, so update them now and then. The settings are aiCodeBuddy.costCurrency and aiCodeBuddy.exchangeRates.
 
 Some things to know:
 
@@ -289,7 +317,7 @@ Click Image, paste with Ctrl+V, or hold Shift while dropping image files onto th
 
 The System prompt section of the settings panel, which also appears in the last step of the setup wizard, holds your own instructions for the model. They're sent with every request, for example "Reply in English. Use TypeScript strict mode. Never commit without asking." You can add them to the agent's built-in instructions, which is usually what you want, or replace the built-in role and guidelines. Environment details, project rules and context notes are included either way, because the tools and compaction rely on them, and Plan mode stays read-only.
 
-The prompt is stored in localAgent.customInstructions and localAgent.customInstructionsMode in your user settings. If the workspace's .vscode/settings.json already sets them, that value is used and changes are saved there, and the panel tells you so. For instructions that only apply to one project, use project rules instead.
+The prompt is stored in aiCodeBuddy.customInstructions and aiCodeBuddy.customInstructionsMode in your user settings. If the workspace's .vscode/settings.json already sets them, that value is used and changes are saved there, and the panel tells you so. For instructions that only apply to one project, use project rules instead.
 
 ### Icon
 
@@ -313,7 +341,7 @@ Type / in the input box to see the list.
 
 ## Settings
 
-All settings are under localAgent.\* (Settings > Extensions > AI Code Buddy). They cover the mode, compaction, the default context window, output tokens, temperature, auto-approve, the diff preview, error checks after edits, the Windows PATH guard, tool step and command limits, the command shell, saving chats, the history size, the system prompt and the icon. The models for Plan, Act and the fallback are stored with your connection profiles and are changed in the setup wizard.
+All settings are under aiCodeBuddy.\* (Settings > Extensions > AI Code Buddy). They cover the mode, compaction, the default context window, output tokens, temperature, auto-approve, the diff preview, error checks after edits, the Windows PATH guard, tool step and command limits, the command shell, saving chats, the history size, the system prompt and the icon. The models for Plan, Act and the fallback are stored with your connection profiles and are changed in the setup wizard.
 
 ## Limitations
 

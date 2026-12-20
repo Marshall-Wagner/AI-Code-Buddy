@@ -119,7 +119,7 @@ export function resolveFolder(input: string, workspaceRoot: string | undefined, 
 
 /** Default folder: "chat-sessions" in the workspace, or in the home folder without a workspace. */
 export function defaultSaveFolder(workspaceRoot: string | undefined, home: string = os.homedir()): string {
-  return workspaceRoot ? path.join(workspaceRoot, 'chat-sessions') : path.join(home, 'local-ai-agent-chats');
+  return workspaceRoot ? path.join(workspaceRoot, 'chat-sessions') : path.join(home, 'ai-code-buddy-chats');
 }
 
 /** A code fence longer than any backtick run inside the content, so the content cannot close it early. */
@@ -196,7 +196,7 @@ export function renderChatMarkdown(meta: ChatExportMeta, items: UiItem[]): strin
 export function renderChatJson(meta: ChatExportMeta, items: UiItem[], conversation: ConversationSnapshot): string {
   return `${JSON.stringify(
     {
-      format: 'local-ai-agent-chat',
+      format: 'ai-code-buddy-chat',
       version: 1,
       title: meta.title,
       savedAt: meta.savedAt.toISOString(),

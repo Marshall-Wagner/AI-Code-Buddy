@@ -201,6 +201,43 @@ export class HistoryStore {
     return { done, failedIds };
   }
 
+  /** There is at least one chat file, or the history is encrypted. */
+  async hasContent(): Promise<boolean> {
+    return (await this.chatFiles()).length > 0 || !!(await this.encryptionConfig());
+  }
+
+  /**
+   * The history's files as they are on disk (encrypted ones stay encrypted), for a backup: the chats and the
+   * encryption settings, without lock or temporary files.
+   */
+  async exportFiles(): Promise<Record<string, string>> {
+    const out: Record<string, string> = {};
+    for (const [, , name] of await this.chatFiles()) {
+      const raw = await fs.readFile(path.join(this.dir, name), 'utf8').catch(() => undefined);
+      if (raw !== undefined) out[name] = raw;
+    }
+    const config = await this.encryptionConfig();
+    if (config) out[ENCRYPTION_FILE] = JSON.stringify(config);
+    return out;
+  }
+
+  /**
+   * Writes files from a backup as they are. Only names a history can contain are accepted. Used for an empty
+   * history; to add chats to one that has some, read the backup with its own store and save() each chat.
+   */
+  async importFiles(files: Record<string, string>): Promise<number> {
+    await fs.mkdir(this.dir, { recursive: true });
+    let chats = 0;
+    for (const [name, text] of Object.entries(files)) {
+      if (typeof text !== 'string') continue;
+      const id = name.endsWith('.meta.json') ? name.slice(0, -'.meta.json'.length) : name.endsWith('.json') ? name.slice(0, -'.json'.length) : '';
+      if (name !== ENCRYPTION_FILE && (!isHistoryId(id) || name === PENDING_FILE)) continue;
+      await writeAtomic(path.join(this.dir, name), text);
+      if (name.endsWith('.meta.json')) chats++;
+    }
+    return chats;
+  }
+
   /** Deletes every chat and the encryption settings (for a forgotten passphrase). */
   async deleteAll(): Promise<number> {
     const files = await this.chatFiles();

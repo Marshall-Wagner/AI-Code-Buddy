@@ -2,14 +2,14 @@ import * as vscode from 'vscode';
 import { ModelSetup, ProviderProfile } from './types';
 import { ModelPrice, parsePrice, usageKey } from './pricing';
 
-const PROFILES_KEY = 'localAgent.profiles';
-const ACTIVE_KEY = 'localAgent.activeProfile';
-const LEARNED_KEY = 'localAgent.learnedContext';
-const SETUP_KEY = 'localAgent.modelSetup';
-const ONBOARDED_KEY = 'localAgent.onboarded';
-const SECRET_PREFIX = 'localAgent.apiKey.';
-const PRICES_KEY = 'localAgent.prices';
-const PRICE_ASKED_KEY = 'localAgent.priceAsked';
+const PROFILES_KEY = 'aiCodeBuddy.profiles';
+const ACTIVE_KEY = 'aiCodeBuddy.activeProfile';
+const LEARNED_KEY = 'aiCodeBuddy.learnedContext';
+const SETUP_KEY = 'aiCodeBuddy.modelSetup';
+const ONBOARDED_KEY = 'aiCodeBuddy.onboarded';
+const SECRET_PREFIX = 'aiCodeBuddy.apiKey.';
+const PRICES_KEY = 'aiCodeBuddy.prices';
+const PRICE_ASKED_KEY = 'aiCodeBuddy.priceAsked';
 
 export const DEFAULT_PROFILE: ProviderProfile = {
   id: 'lmstudio-local',
@@ -164,4 +164,70 @@ export class ProfileStore {
   private learnedMap(): Record<string, number> {
     return this.state.get<Record<string, number>>(LEARNED_KEY) ?? {};
   }
+
+  // ---------------------------------------------------------------------------------------------
+  // Backups (independent of the storage key names, so a renamed extension can read them)
+
+  /** Connections, model choices, prices and learned context limits. API keys are separate (apiKeys()). */
+  exportData(): ProfileData {
+    return {
+      profiles: this.onlyPlaceholder() ? [] : this.list(),
+      activeProfile: this.state.get<string>(ACTIVE_KEY),
+      modelSetup: this.state.get<ModelSetup>(SETUP_KEY),
+      onboarded: this.onboarded(),
+      learnedContext: this.learnedMap(),
+      prices: this.state.get<Record<string, unknown>>(PRICES_KEY) ?? {},
+      priceAsked: this.state.get<string[]>(PRICE_ASKED_KEY) ?? [],
+    };
+  }
+
+  /**
+   * Adds the backup's connections (a connection with the same id is replaced) and takes over its model
+   * choices; prices and learned limits are merged, the backup's winning. Returns how many connections came in.
+   */
+  async importData(d: ProfileData): Promise<number> {
+    const incoming = (Array.isArray(d.profiles) ? d.profiles : []).filter(isProfile);
+    if (incoming.length) {
+      const current = this.onlyPlaceholder() ? [] : this.list();
+      const ids = new Set(incoming.map((p) => p.id));
+      await this.state.update(PROFILES_KEY, [...current.filter((p) => !ids.has(p.id)), ...incoming]);
+    }
+    const known = new Set(this.list().map((p) => p.id));
+    if (typeof d.activeProfile === 'string' && known.has(d.activeProfile)) await this.state.update(ACTIVE_KEY, d.activeProfile);
+    if (d.modelSetup && typeof d.modelSetup === 'object') await this.state.update(SETUP_KEY, d.modelSetup);
+    if (d.onboarded === true) await this.setOnboarded(true);
+    const numbers = Object.fromEntries(Object.entries(d.learnedContext ?? {}).filter(([, v]) => typeof v === 'number' && v > 0));
+    await this.state.update(LEARNED_KEY, { ...this.learnedMap(), ...numbers });
+    const prices = Object.fromEntries(Object.entries(d.prices ?? {}).filter(([, v]) => parsePrice(v)));
+    await this.state.update(PRICES_KEY, { ...(this.state.get<Record<string, unknown>>(PRICES_KEY) ?? {}), ...prices });
+    const asked = (Array.isArray(d.priceAsked) ? d.priceAsked : []).filter((k): k is string => typeof k === 'string');
+    await this.state.update(PRICE_ASKED_KEY, [...new Set([...(this.state.get<string[]>(PRICE_ASKED_KEY) ?? []), ...asked])]);
+    return incoming.length;
+  }
+
+  /** The saved API keys by connection id. */
+  async apiKeys(): Promise<Record<string, string>> {
+    const out: Record<string, string> = {};
+    for (const p of this.list()) {
+      const key = await this.apiKey(p.id);
+      if (key) out[p.id] = key;
+    }
+    return out;
+  }
+}
+
+/** What a backup holds of the connection store. */
+export interface ProfileData {
+  profiles?: ProviderProfile[];
+  activeProfile?: string;
+  modelSetup?: ModelSetup;
+  onboarded?: boolean;
+  learnedContext?: Record<string, number>;
+  prices?: Record<string, unknown>;
+  priceAsked?: string[];
+}
+
+function isProfile(p: unknown): p is ProviderProfile {
+  const v = p as Partial<ProviderProfile> | undefined;
+  return !!v && typeof v === 'object' && typeof v.id === 'string' && !!v.id && typeof v.name === 'string' && typeof v.baseUrl === 'string' && (v.kind === 'lmstudio' || v.kind === 'openai');
 }

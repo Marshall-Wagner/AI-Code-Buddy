@@ -85,7 +85,7 @@ test('markdown export contains the whole visible session', () => {
 test('json export round-trips and never contains secrets', () => {
   const json = renderChatJson(meta, items, { history: [{ role: 'user', content: 'Fix the parser please' }], summary: 'S', originalTask: 'Fix' });
   const data = JSON.parse(json);
-  assert.equal(data.format, 'local-ai-agent-chat');
+  assert.equal(data.format, 'ai-code-buddy-chat');
   assert.equal(data.transcript.length, 5);
   assert.equal(data.conversation.messages[0].content, 'Fix the parser please');
   assert.equal(data.conversation.summary, 'S');

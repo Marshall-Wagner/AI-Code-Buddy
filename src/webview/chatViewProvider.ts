@@ -18,7 +18,7 @@ import { parseIconChoice, robotIconSvg } from '../icon';
 import { IconManager } from '../iconManager';
 
 export class ChatViewProvider implements vscode.WebviewViewProvider {
-  static readonly viewType = 'localAgent.chatView';
+  static readonly viewType = 'aiCodeBuddy.chatView';
   private view?: vscode.WebviewView;
   /** Panel to open once the webview has loaded (when a command opened the view). */
   private pendingPanel?: 'openSettings' | 'openSave' | 'openOnboarding' | 'openHistory';
@@ -210,7 +210,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         await updateUiSetting(msg.key, msg.value);
         return;
       case 'openVsSettings':
-        await vscode.commands.executeCommand('workbench.action.openSettings', '@ext:local.local-ai-agent');
+        await vscode.commands.executeCommand('workbench.action.openSettings', '@ext:marshall-wagner.ai-code-buddy');
         return;
       case 'copy':
         await vscode.env.clipboard.writeText(msg.text);
@@ -238,6 +238,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         return this.agent.editQueued(msg.id);
       case 'resumeQueue':
         return this.agent.resumeQueue();
+      case 'backup':
+        await vscode.commands.executeCommand(msg.action === 'import' ? 'aiCodeBuddy.importBackup' : 'aiCodeBuddy.exportBackup');
+        return;
       case 'getPrice':
         return this.agent.postPriceInfo(String(msg.profileId), String(msg.model));
       case 'setPrice':
@@ -381,6 +384,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     <label class="check" id="encRememberRow"><input id="encRemember" type="checkbox"> Remember the passphrase on this computer</label>
     <div class="hint">Like a password-protected 7-Zip archive: the chats and their titles are encrypted with AES-256, and only your passphrase opens them; there is no way to recover them without it. "Remember" keeps the unlocked key in VS Code's secret storage, protected by your Windows login. Chats you save as files (Save, auto-save) are not encrypted.</div>
 
+    <div class="panel-head"><h3>Backup</h3></div>
+    <div class="hint">One file with your connections, model choices, prices, settings, chat history and icon, for another computer or a fresh install. API keys are only included if you protect them with a passphrase. Encrypted chats stay encrypted.</div>
+    <div class="buttons">
+      <button id="backupExport" class="secondary">Export backup…</button>
+      <button id="backupImport" class="secondary">Import backup…</button>
+    </div>
+
     <div class="panel-head"><h3>Rules and skills</h3></div>
     <div id="projectInfo" class="hint"></div>
     <div class="buttons"><button id="showRules" class="secondary">Show details</button></div>
@@ -437,6 +447,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         <li>An optional <b>fallback model</b> takes over in Act mode when the main model keeps making mistakes or damages the Windows PATH.</li>
       </ul>
       <div class="buttons"><button id="obStart">Set up</button><button id="obSkip" class="secondary">Skip for now</button></div>
+      <p class="hint">Moving from another computer, or from a version before 1.0? <button id="obRestore" class="link-btn">Restore from a backup…</button></p>
     </div>
 
     <div class="ob-step" data-step="provider" hidden>

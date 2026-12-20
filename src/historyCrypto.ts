@@ -52,6 +52,7 @@ export class HistoryLockedError extends Error {
 export const MIN_PASSPHRASE_LENGTH = 8;
 /** scrypt cost: 2^16 × 8 × 128 bytes = 64 MB and well under a second; strong against guessing. */
 const KDF = { N: 2 ** 16, r: 8, p: 1 };
+/** Part of every encrypted history: never rename it (from before 1.0), or existing histories can't be unlocked. */
 const WRAP_AAD = 'local-agent-history-key';
 
 function scrypt(passphrase: string, salt: Buffer, params: { N: number; r: number; p: number }): Promise<Buffer> {

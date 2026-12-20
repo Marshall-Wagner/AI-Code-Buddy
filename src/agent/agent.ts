@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { createHash } from 'crypto';
 import * as fs from 'fs/promises';
+import { existsSync } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { ChatClient, ChatResult } from '../api/client';
@@ -62,7 +63,18 @@ import {
   CostView,
   UsageView,
 } from '../protocol';
-import { AgentSettings, getChatSaveSettings, getSettings, rememberChatSaveSettings, systemPromptSource, uiSettings, updateSetting, updateUiSetting } from '../settings';
+import {
+  AgentSettings,
+  DEFAULT_NOTES_FILE,
+  getChatSaveSettings,
+  getSettings,
+  LEGACY_NOTES_FILE,
+  rememberChatSaveSettings,
+  systemPromptSource,
+  uiSettings,
+  updateSetting,
+  updateUiSetting,
+} from '../settings';
 import {
   AgentMode,
   ChatMessage,
@@ -119,7 +131,7 @@ const OFFLOADABLE = new Set(['run_command', 'search_files', 'list_files', 'fetch
 
 const NOTES_HEADER =
   '<!-- AI Code Buddy session notes. The agent re-reads this file after every context compaction and at the start of a new task. You can edit it (the agent asks you to approve edits made outside it). -->';
-const NOTES_FINGERPRINTS_KEY = 'localAgent.notesFingerprints';
+const NOTES_FINGERPRINTS_KEY = 'aiCodeBuddy.notesFingerprints';
 
 function notesHash(text: string): string {
   return createHash('sha256').update(text.replace(/\r\n/g, '\n').trim()).digest('hex');
@@ -175,7 +187,7 @@ async function newProblemsAfterEdit(uri: vscode.Uri, before: vscode.Diagnostic[]
   }
 }
 
-const TASK_KEY = 'localAgent.currentTask';
+const TASK_KEY = 'aiCodeBuddy.currentTask';
 const MAX_QUEUED = 20;
 const MAX_UI_ITEMS = 400;
 const MAX_UI_OUTPUT = 50_000;
@@ -226,7 +238,7 @@ interface EncryptedTask {
 
 const WORKSPACE_TASK_AAD = 'workspace-task';
 /** SecretStorage key of the remembered history key ("Remember on this computer"). */
-const HISTORY_KEY_SECRET = 'localAgent.historyKey';
+const HISTORY_KEY_SECRET = 'aiCodeBuddy.historyKey';
 
 type CompactReason = 'auto' | 'manual' | 'overflow';
 type ItemPatch = Partial<Omit<UiAssistant, 'id' | 'type'>> | Partial<Omit<UiTool, 'id' | 'type'>> | Partial<Omit<UiNotice, 'id' | 'type'>>;
@@ -268,7 +280,7 @@ export class Agent implements vscode.Disposable {
   private notesNudged = false;
   /** Fingerprint of a notes file the user has been asked about (to ask only once per version). */
   private notesPromptedHash?: string;
-  /** Rules and skills from ~/.local-agent and (trusted folders) the project. */
+  /** Rules and skills from ~/.ai-code-buddy (or ~/.local-agent) and (trusted folders) the project. */
   private projectContext: ProjectContext = EMPTY_CONTEXT;
   /** The user chose to use an untrusted folder without trusting it (this window only). */
   private restrictedSession = false;
@@ -420,7 +432,7 @@ export class Agent implements vscode.Disposable {
     lines.push(skills.length ? 'Skills (loaded on demand):' : 'No skills installed.');
     for (const sk of skills) lines.push(`- ${sk.name} (${sk.scope}): ${sk.description}`);
     if (!this.trusted()) lines.push('This folder is not trusted, so its project rules and skills are not loaded.');
-    lines.push('Locations: AGENTS.md, .clinerules, .local-agent/rules/ and .local-agent/skills/ (or .claude/skills/) in the project; ~/.local-agent/rules/ and ~/.local-agent/skills/ for your own.');
+    lines.push('Locations: AGENTS.md, .clinerules, .ai-code-buddy/rules/ and .ai-code-buddy/skills/ (or .claude/skills/) in the project; ~/.ai-code-buddy/rules/ and ~/.ai-code-buddy/skills/ for your own. Folders named .local-agent from before version 1.0 are read where no .ai-code-buddy folder exists.');
     return lines.join('\n');
   }
 
@@ -2150,11 +2162,24 @@ export class Agent implements vscode.Disposable {
     if (!s.sessionNotesFile || !this.trusted()) return undefined;
     if (path.isAbsolute(s.sessionNotesFile)) return s.sessionNotesFile;
     const root = this.workspaceRoot();
-    return root ? path.join(root, s.sessionNotesFile) : undefined;
+    return root ? path.join(root, this.notesRelativePath(s, root)) : undefined;
+  }
+
+  /**
+   * The notes file setting, except that a project still using the default file from before version 1.0
+   * (.local-agent/session-notes.md) keeps it until a file exists at the new default place.
+   */
+  private notesRelativePath(s: AgentSettings, root: string): string {
+    if (s.sessionNotesFile !== DEFAULT_NOTES_FILE) return s.sessionNotesFile;
+    if (!existsSync(path.join(root, DEFAULT_NOTES_FILE)) && existsSync(path.join(root, LEGACY_NOTES_FILE))) return LEGACY_NOTES_FILE;
+    return DEFAULT_NOTES_FILE;
   }
 
   private notesLabel(): string {
-    return getSettings().sessionNotesFile || 'memory';
+    const s = getSettings();
+    if (!s.sessionNotesFile) return 'memory';
+    const root = this.workspaceRoot();
+    return root && !path.isAbsolute(s.sessionNotesFile) ? this.notesRelativePath(s, root) : s.sessionNotesFile;
   }
 
   private async writeNotesFile(notes: string): Promise<void> {
@@ -2382,7 +2407,7 @@ export class Agent implements vscode.Disposable {
     this.updateItem(itemId, { status: 'approval', approvalKind: req.kind, approvalNote: req.note, approvalWarning: req.warning });
     if (!this.isViewVisible()) {
       void vscode.window.showInformationMessage(`AI Code Buddy needs your approval: ${req.note}`, 'Show').then((choice) => {
-        if (choice) void vscode.commands.executeCommand('localAgent.chatView.focus');
+        if (choice) void vscode.commands.executeCommand('aiCodeBuddy.chatView.focus');
       });
     }
 
@@ -3228,7 +3253,7 @@ export class Agent implements vscode.Disposable {
     if (!pending) return;
     if (pending.id !== this.taskId) await this.openHistoryTask(pending.id);
     // Show the chat: this window may have started with another view in the sidebar.
-    await Promise.resolve(vscode.commands.executeCommand('localAgent.chatView.focus')).catch(() => undefined);
+    await Promise.resolve(vscode.commands.executeCommand('aiCodeBuddy.chatView.focus')).catch(() => undefined);
   }
 
   async deleteHistory(id: string): Promise<void> {
@@ -3249,6 +3274,24 @@ export class Agent implements vscode.Disposable {
 
   // ------------------------------------------------------------------------------------------
   // Chat history encryption (passphrase; see historyCrypto)
+
+  /** The chat history store (with this window's key, if unlocked), for backups. */
+  historyForBackup(): HistoryStore | undefined {
+    return this.historyStore;
+  }
+
+  /** After a backup was imported: new connections and models, maybe an encrypted history, new chats. */
+  async afterBackupImport(): Promise<void> {
+    this.modelCache.clear();
+    // Connections came in: the setup wizard is done (the backup also restored the model choices).
+    const hasConnections = !this.profiles.onlyPlaceholder();
+    if (hasConnections) await this.profiles.setOnboarded(true);
+    this.post({ type: 'backupImported', hasConnections });
+    await this.onProfilesChanged();
+    await this.refreshEncryption();
+    await this.postState();
+    await this.postHistory();
+  }
 
   /** The history is encrypted and this window cannot read it yet. */
   private get historyLocked(): boolean {

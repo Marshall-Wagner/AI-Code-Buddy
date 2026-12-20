@@ -157,7 +157,7 @@ export interface UiSettings {
   autoApproveWeb: boolean;
   /** git push and GitHub changes: ask every time, approve automatically, or never run. */
   autoApproveGitPush: GitPushPolicy;
-  /** The user's system prompt (setting localAgent.customInstructions). */
+  /** The user's system prompt (setting aiCodeBuddy.customInstructions). */
   systemPrompt: string;
   systemPromptMode: 'add' | 'replace';
   /** Tool steps per message before the agent pauses; 0 = never pause. */
@@ -247,7 +247,9 @@ export type ToWebview =
   | { type: 'restoreDraft'; text: string; images: SendImage[] }
   | { type: 'priceInfo'; info: PriceInfoView }
   /** Open the price editor for this model (from the "Enter prices" notice). */
-  | { type: 'openPrices'; profileId: string; model: string };
+  | { type: 'openPrices'; profileId: string; model: string }
+  /** A backup was imported: the setup wizard (if open) is no longer needed when it brought connections. */
+  | { type: 'backupImported'; hasConnections: boolean };
 
 export interface ProfileForm {
   id?: string;
@@ -302,6 +304,7 @@ export type FromWebview =
   | { type: 'removeQueued'; id: string }
   | { type: 'editQueued'; id: string }
   | { type: 'resumeQueue' }
+  | { type: 'backup'; action: 'export' | 'import' }
   | { type: 'getPrice'; profileId: string; model: string }
   /** price undefined: remove the typed-in price (the provider's price, or none, applies again). */
   | { type: 'setPrice'; profileId: string; model: string; price?: ModelPrice }

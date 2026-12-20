@@ -18,7 +18,14 @@ export interface AgentSettings extends UiSettings {
   historyMaxEntries: number;
 }
 
-const SECTION = 'localAgent';
+/** Prefix of the extension's settings. */
+export const SECTION = 'aiCodeBuddy';
+/** The prefix before version 1.0; those values are copied to the new names (see migrateLegacySettings). */
+export const LEGACY_SECTION = 'localAgent';
+
+export const DEFAULT_NOTES_FILE = '.ai-code-buddy/session-notes.md';
+/** The default notes file before version 1.0, still used by projects that have it. */
+export const LEGACY_NOTES_FILE = '.local-agent/session-notes.md';
 
 /** Maps the setting names used by the webview to configuration keys. */
 const UI_KEYS: Record<keyof UiSettings, string> = {
@@ -55,7 +62,7 @@ export function getSettings(): AgentSettings {
     pathGuard: guard === 'off' ? 'off' : guard === 'warn' ? 'warn' : 'restore',
     checkProblemsAfterEdits: c.get<boolean>('checkProblemsAfterEdits', true),
     smallContextMode: c.get<string>('smallContextMode') === 'on' ? 'on' : c.get<string>('smallContextMode') === 'off' ? 'off' : 'auto',
-    sessionNotesFile: (c.get<string>('sessionNotesFile', '.local-agent/session-notes.md') ?? '').trim(),
+    sessionNotesFile: (c.get<string>('sessionNotesFile', DEFAULT_NOTES_FILE) ?? '').trim(),
     projectRules: c.get<boolean>('projectRules', true) !== false,
     compactionEnabled: c.get<boolean>('compaction.enabled', true),
     compactionThreshold: num('compaction.threshold', 0.8, 0.3, 0.95),
@@ -162,4 +169,49 @@ export async function updateUiSetting(key: keyof UiSettings, value: unknown): Pr
   const configKey = UI_KEYS[key];
   if (!configKey) return undefined;
   return updateSetting(configKey, value);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Settings from before version 1.0 (localAgent.*)
+
+/** `keys` are the declared settings with the new prefix; yields [key without prefix]. */
+function shortKeys(keys: string[]): string[] {
+  return keys.filter((k) => k.startsWith(`${SECTION}.`)).map((k) => k.slice(SECTION.length + 1));
+}
+
+/**
+ * Copies the user's settings under the old names to the new ones, where the new setting has no user value
+ * yet. VS Code still reads the old values from settings.json after the old extension is gone. Returns how
+ * many were copied.
+ */
+export async function migrateLegacySettings(keys: string[]): Promise<number> {
+  const legacy = vscode.workspace.getConfiguration(LEGACY_SECTION);
+  const current = vscode.workspace.getConfiguration(SECTION);
+  let n = 0;
+  for (const key of shortKeys(keys)) {
+    const old = legacy.inspect(key)?.globalValue;
+    if (old === undefined || current.inspect(key)?.globalValue !== undefined) continue;
+    await current.update(key, old, vscode.ConfigurationTarget.Global);
+    n++;
+  }
+  return n;
+}
+
+/** This workspace's settings (.vscode/settings.json or the workspace file) under the old names that the new names lack. */
+export function legacyWorkspaceSettings(keys: string[]): Record<string, unknown> {
+  const legacy = vscode.workspace.getConfiguration(LEGACY_SECTION);
+  const current = vscode.workspace.getConfiguration(SECTION);
+  const out: Record<string, unknown> = {};
+  for (const key of shortKeys(keys)) {
+    const old = legacy.inspect(key)?.workspaceValue;
+    if (old !== undefined && current.inspect(key)?.workspaceValue === undefined) out[key] = old;
+  }
+  return out;
+}
+
+/** Writes the old workspace values under the new names, in the same workspace settings. */
+export async function copyLegacyWorkspaceSettings(values: Record<string, unknown>): Promise<number> {
+  const current = vscode.workspace.getConfiguration(SECTION);
+  for (const [key, value] of Object.entries(values)) await current.update(key, value, vscode.ConfigurationTarget.Workspace);
+  return Object.keys(values).length;
 }

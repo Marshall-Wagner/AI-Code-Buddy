@@ -15,7 +15,7 @@ export const SLASH_COMMANDS: SlashCommandInfo[] = [
   { name: 'fix', args: '[path]', description: 'Fix the errors and warnings VS Code reports for the active or given file' },
   { name: 'save', args: '[file name]', description: 'Save this chat to the chat folder' },
   { name: 'notes', description: 'Open the session notes file (the agent re-reads it after every compaction)' },
-  { name: 'rules', description: 'Show the loaded rules and skills (AGENTS.md, .clinerules, .local-agent/…) and reload them' },
+  { name: 'rules', description: 'Show the loaded rules and skills (AGENTS.md, .clinerules, .ai-code-buddy/…) and reload them' },
   { name: 'plan', args: '[message]', description: 'Switch to Plan mode (read-only exploration and a plan); optionally send a message' },
   { name: 'act', args: '[message]', description: 'Switch to Act mode (edits files, runs commands); optionally send a message' },
   { name: 'mode', args: 'plan|act|chat', description: 'Switch between Plan, Act and Chat mode' },

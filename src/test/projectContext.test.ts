@@ -18,19 +18,19 @@ function tempDirs() {
 
 test('rules come from the home folder always and from the project only when trusted', async () => {
   const { root, home, write } = tempDirs();
-  write(home, '.local-agent/rules/me.md', 'Answer in English. GLOBALRULE');
+  write(home, '.ai-code-buddy/rules/me.md', 'Answer in English. GLOBALRULE');
   write(root, 'AGENTS.md', 'Run tests with npm test. AGENTSRULE');
   write(root, '.clinerules/style.md', 'Use tabs. CLINERULE');
   write(root, '.clinerules/notes.bin', 'ignored');
-  write(root, '.local-agent/rules/extra.md', 'Prefer small commits. EXTRARULE');
+  write(root, '.ai-code-buddy/rules/extra.md', 'Prefer small commits. EXTRARULE');
 
   const trusted = await loadProjectContext({ root, home, trusted: true, maxRuleChars: 10000 });
   assert.deepEqual(
     trusted.rules.map((r) => r.label),
-    ['~/.local-agent/rules/me.md', 'AGENTS.md', '.clinerules/style.md', '.local-agent/rules/extra.md'],
+    ['~/.ai-code-buddy/rules/me.md', 'AGENTS.md', '.clinerules/style.md', '.ai-code-buddy/rules/extra.md'],
   );
   for (const token of ['GLOBALRULE', 'AGENTSRULE', 'CLINERULE', 'EXTRARULE']) assert.match(trusted.rulesText, new RegExp(token));
-  assert.match(trusted.rulesText, /^## ~\/\.local-agent\/rules\/me\.md\n/);
+  assert.match(trusted.rulesText, /^## ~\/\.ai-code-buddy\/rules\/me\.md\n/);
 
   const untrusted = await loadProjectContext({ root, home, trusted: false, maxRuleChars: 10000 });
   assert.deepEqual(untrusted.rules.map((r) => r.scope), ['global']);
@@ -58,10 +58,10 @@ test('rules are cut off at the budget', async () => {
 
 test('skills: frontmatter, project overrides global, untrusted folders get only global skills', async () => {
   const { root, home, write } = tempDirs();
-  write(home, '.local-agent/skills/deploy/SKILL.md', '---\nname: deploy\ndescription: Global deploy steps\n---\nGLOBAL BODY');
-  write(home, '.local-agent/skills/review/SKILL.md', '---\nname: review\ndescription: "Review checklist"\n---\nReview body');
-  write(root, '.local-agent/skills/deploy/SKILL.md', '---\nname: deploy\ndescription: Project deploy steps\n---\n# Deploy\nPROJECT BODY');
-  write(root, '.local-agent/skills/deploy/checklist.md', 'CHECKLIST');
+  write(home, '.ai-code-buddy/skills/deploy/SKILL.md', '---\nname: deploy\ndescription: Global deploy steps\n---\nGLOBAL BODY');
+  write(home, '.ai-code-buddy/skills/review/SKILL.md', '---\nname: review\ndescription: "Review checklist"\n---\nReview body');
+  write(root, '.ai-code-buddy/skills/deploy/SKILL.md', '---\nname: deploy\ndescription: Project deploy steps\n---\n# Deploy\nPROJECT BODY');
+  write(root, '.ai-code-buddy/skills/deploy/checklist.md', 'CHECKLIST');
   write(root, '.claude/skills/migrate/SKILL.md', '# Migrations\nHow to write a database migration.');
 
   const ctx = await loadProjectContext({ root, home, trusted: true, maxRuleChars: 1000 });
@@ -92,16 +92,40 @@ test('settings a repository must not control are user-only, and untrusted folder
   const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8'));
   const props = pkg.contributes.configuration.properties;
   for (const key of [
-    'localAgent.autoApprove.readOnly',
-    'localAgent.autoApprove.fileEdits',
-    'localAgent.autoApprove.commands',
-    'localAgent.commandShell',
-    'localAgent.windowsPathGuard',
-    'localAgent.sessionNotesFile',
-    'localAgent.showDiffBeforeEdits',
+    'aiCodeBuddy.autoApprove.readOnly',
+    'aiCodeBuddy.autoApprove.fileEdits',
+    'aiCodeBuddy.autoApprove.commands',
+    'aiCodeBuddy.commandShell',
+    'aiCodeBuddy.windowsPathGuard',
+    'aiCodeBuddy.sessionNotesFile',
+    'aiCodeBuddy.showDiffBeforeEdits',
   ]) {
     assert.equal(props[key].scope, 'application', key);
   }
   assert.equal(pkg.capabilities.untrustedWorkspaces.supported, 'limited');
-  assert.ok(pkg.capabilities.untrustedWorkspaces.restrictedConfigurations.includes('localAgent.customInstructions'));
+  assert.ok(pkg.capabilities.untrustedWorkspaces.restrictedConfigurations.includes('aiCodeBuddy.customInstructions'));
+});
+
+test('folders from before version 1.0 (.local-agent) are read where no .ai-code-buddy folder exists, never both', async () => {
+  const { root, home, write } = tempDirs();
+  write(home, '.local-agent/rules/old.md', 'OLDHOMERULE');
+  write(home, '.local-agent/skills/deploy/SKILL.md', '---\nname: deploy\ndescription: Old global deploy\n---\nOLD');
+  write(root, '.local-agent/rules/old.md', 'OLDPROJECTRULE');
+  let ctx = await loadProjectContext({ root, home, trusted: true, maxRuleChars: 10000 });
+  assert.deepEqual(
+    ctx.rules.map((r) => r.label),
+    ['~/.local-agent/rules/old.md', '.local-agent/rules/old.md'],
+  );
+  assert.equal(ctx.skills[0].description, 'Old global deploy');
+
+  // Once the new folder exists, only it is read.
+  write(home, '.ai-code-buddy/rules/new.md', 'NEWHOMERULE');
+  write(root, '.ai-code-buddy/rules/new.md', 'NEWPROJECTRULE');
+  ctx = await loadProjectContext({ root, home, trusted: true, maxRuleChars: 10000 });
+  assert.deepEqual(
+    ctx.rules.map((r) => r.label),
+    ['~/.ai-code-buddy/rules/new.md', '.ai-code-buddy/rules/new.md'],
+  );
+  assert.doesNotMatch(ctx.rulesText, /OLD/);
+  assert.equal(ctx.skills.length, 0, 'the old skills folder is no longer read either');
 });

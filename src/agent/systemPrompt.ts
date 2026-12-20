@@ -12,7 +12,7 @@ export interface SystemPromptInput {
   /** Small context window: extra guidance to spend context carefully. */
   smallContext?: boolean;
   contextWindow?: number;
-  /** Rules from ~/.local-agent/rules and (trusted folders) AGENTS.md, .clinerules, .local-agent/rules. */
+  /** Rules from ~/.ai-code-buddy/rules and (trusted folders) AGENTS.md, .clinerules, .ai-code-buddy/rules. */
   rules?: string;
   /** Skills the model can load with load_skill. */
   skills?: Array<{ name: string; description: string }>;

@@ -820,7 +820,7 @@
     ui.projectInfo.textContent =
       (project.rules.length
         ? `${project.rules.length} rule file${project.rules.length === 1 ? '' : 's'} (~${fmt(ruleTokens)} tokens per request): ${project.rules.map((/** @type {any} */ r) => r.label).join(', ')}.`
-        : 'No rules loaded. Add AGENTS.md, .clinerules or .local-agent/rules/*.md to the project, or ~/.local-agent/rules/*.md for all projects.') +
+        : 'No rules loaded. Add AGENTS.md, .clinerules or .ai-code-buddy/rules/*.md to the project, or ~/.ai-code-buddy/rules/*.md for all projects.') +
       (project.truncated ? ' Cut off to fit the context window.' : '') +
       ` ${project.skills.length ? `Skills: ${project.skills.map((/** @type {any} */ s) => s.name).join(', ')}.` : 'No skills installed.'}` +
       (trust.trusted ? '' : ' (Project rules and skills are off until you trust this folder.)');
@@ -1343,7 +1343,7 @@
     for (const e of shown) ui.historyList.append(historyRow(e, false));
     ui.historyEmpty.hidden = shown.length > 0;
     ui.historyEmpty.textContent = !historyEnabled
-      ? 'The chat history is off (setting localAgent.chatHistory.maxEntries is 0).'
+      ? 'The chat history is off (setting aiCodeBuddy.chatHistory.maxEntries is 0).'
       : historyLocked
         ? 'The chat history is encrypted and locked. Unlock it with your passphrase (⚙ → Chat history encryption).'
         : historyEntries.length
@@ -1698,6 +1698,8 @@
     if (t) openPrices(t.profileId, t.model);
     else openSettings();
   });
+  $('backupExport').addEventListener('click', () => post({ type: 'backup', action: 'export' }));
+  $('backupImport').addEventListener('click', () => post({ type: 'backup', action: 'import' }));
   ui.prSave.addEventListener('click', savePrices);
   ui.prCurrency.addEventListener('change', () => {
     ui.prStatus.textContent = '';
@@ -2060,6 +2062,8 @@
     post({ type: 'onboardingDone' });
     hideOnboarding();
   });
+  // A restored backup brings the connections and models with it, so the wizard closes once it is imported.
+  $('obRestore').addEventListener('click', () => post({ type: 'backup', action: 'import' }));
   ui.obPreset.addEventListener('change', () => {
     // Another provider type means a new connection, not a change to the saved one.
     obProfileId = '';
@@ -2760,6 +2764,9 @@
         break;
       case 'openSettings':
         openSettings();
+        break;
+      case 'backupImported':
+        if (msg.hasConnections && !ui.onboarding.hidden) hideOnboarding();
         break;
       case 'priceInfo':
         // Only the model the editor shows (a late reply for another model is ignored).

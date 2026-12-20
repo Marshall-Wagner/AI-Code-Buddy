@@ -2,10 +2,13 @@
  * Rules (instructions added to every request) and skills (how-tos the model loads on demand) from the
  * user's home folder and, in trusted workspaces only, from the project.
  *
- *   Rules:  ~/.local-agent/rules/*.md            (always: written by the user)
- *           AGENTS.md, .clinerules (file or folder), .local-agent/rules/*.md   (project, trusted folders only)
- *   Skills: ~/.local-agent/skills/<name>/SKILL.md (always)
- *           .local-agent/skills/<name>/SKILL.md, .claude/skills/<name>/SKILL.md (project, trusted folders only)
+ *   Rules:  ~/.ai-code-buddy/rules/*.md            (always: written by the user)
+ *           AGENTS.md, .clinerules (file or folder), .ai-code-buddy/rules/*.md   (project, trusted folders only)
+ *   Skills: ~/.ai-code-buddy/skills/<name>/SKILL.md (always)
+ *           .ai-code-buddy/skills/<name>/SKILL.md, .claude/skills/<name>/SKILL.md (project, trusted folders only)
+ *
+ * Before version 1.0 the folder was called .local-agent: where no .ai-code-buddy folder exists, the old one
+ * is read instead (never both, so nothing is loaded twice).
  */
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -44,10 +47,12 @@ export interface LoadOptions {
 
 export const EMPTY_CONTEXT: ProjectContext = { rules: [], rulesText: '', rulesTruncated: false, skills: [] };
 
-const PROJECT_RULE_SOURCES = ['AGENTS.md', '.clinerules', '.local-agent/rules'];
-const GLOBAL_RULE_DIR = '.local-agent/rules';
-const PROJECT_SKILL_DIRS = ['.local-agent/skills', '.claude/skills'];
-const GLOBAL_SKILL_DIR = '.local-agent/skills';
+/** The extension's folder in the home folder and in projects. */
+export const AGENT_DIR = '.ai-code-buddy';
+/** Its name before version 1.0, still read where the new one does not exist. */
+export const LEGACY_AGENT_DIR = '.local-agent';
+const PROJECT_RULE_SOURCES = ['AGENTS.md', '.clinerules'];
+const PROJECT_SKILL_DIRS = ['.claude/skills'];
 const RULE_EXT = /\.(md|markdown|txt)$/i;
 const MAX_FILE = 200_000;
 const MAX_SKILLS = 40;
@@ -123,15 +128,33 @@ async function skillsIn(dir: string, scope: SkillInfo['scope']): Promise<SkillIn
   return out;
 }
 
+/** `.ai-code-buddy` under `base` if it exists, else `.local-agent` (from before version 1.0). */
+export async function agentDir(base: string): Promise<string> {
+  const current = path.join(base, AGENT_DIR);
+  try {
+    if ((await fs.stat(current)).isDirectory()) return AGENT_DIR;
+  } catch {
+    // not there
+  }
+  try {
+    if ((await fs.stat(path.join(base, LEGACY_AGENT_DIR))).isDirectory()) return LEGACY_AGENT_DIR;
+  } catch {
+    // not there either
+  }
+  return AGENT_DIR;
+}
+
 export async function loadProjectContext(o: LoadOptions): Promise<ProjectContext> {
   const rules: RuleFile[] = [];
-  for (const file of await ruleFiles(path.join(o.home, GLOBAL_RULE_DIR))) {
+  const homeDir = await agentDir(o.home);
+  for (const file of await ruleFiles(path.join(o.home, homeDir, 'rules'))) {
     const text = await readSmallFile(file);
-    if (text?.trim()) rules.push({ scope: 'global', label: `~/${GLOBAL_RULE_DIR}/${path.basename(file)}`, path: file, text });
+    if (text?.trim()) rules.push({ scope: 'global', label: `~/${homeDir}/rules/${path.basename(file)}`, path: file, text });
   }
   const project = o.trusted && !!o.root && o.projectRules !== false;
+  const projectDir = project ? await agentDir(o.root!) : AGENT_DIR;
   if (project) {
-    for (const source of PROJECT_RULE_SOURCES) {
+    for (const source of [...PROJECT_RULE_SOURCES, `${projectDir}/rules`]) {
       for (const file of await ruleFiles(path.join(o.root!, source))) {
         const text = await readSmallFile(file);
         if (text?.trim()) {
@@ -156,9 +179,9 @@ export async function loadProjectContext(o: LoadOptions): Promise<ProjectContext
 
   // Project skills override global skills with the same name.
   const byName = new Map<string, SkillInfo>();
-  for (const s of await skillsIn(path.join(o.home, GLOBAL_SKILL_DIR), 'global')) byName.set(s.name.toLowerCase(), s);
+  for (const s of await skillsIn(path.join(o.home, homeDir, 'skills'), 'global')) byName.set(s.name.toLowerCase(), s);
   if (project) {
-    for (const dir of PROJECT_SKILL_DIRS) {
+    for (const dir of [`${projectDir}/skills`, ...PROJECT_SKILL_DIRS]) {
       for (const s of await skillsIn(path.join(o.root!, dir), 'project')) byName.set(s.name.toLowerCase(), s);
     }
   }

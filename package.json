@@ -1,5 +1,5 @@
 {
-  "name": "local-ai-agent",
+  "name": "ai-code-buddy",
   "displayName": "AI Code Buddy",
   "description": "An AI coding agent for VS Code and VSCodium that works with any model: LM Studio, OpenAI, DeepSeek or any OpenAI-compatible API, local or cloud.",
   "license": "MIT",
@@ -11,8 +11,8 @@
     "url": "https://github.com/Marshall-Wagner/ai-code-buddy/issues"
   },
   "homepage": "https://github.com/Marshall-Wagner/ai-code-buddy#readme",
-  "version": "0.8.0",
-  "publisher": "local",
+  "version": "1.0.0",
+  "publisher": "marshall-wagner",
   "private": true,
   "engines": {
     "vscode": "^1.90.0"
@@ -37,72 +37,82 @@
     "viewsContainers": {
       "activitybar": [
         {
-          "id": "localAgent",
+          "id": "aiCodeBuddy",
           "title": "AI Code Buddy",
           "icon": "media/icon.svg"
         }
       ]
     },
     "views": {
-      "localAgent": [
+      "aiCodeBuddy": [
         {
           "type": "webview",
-          "id": "localAgent.chatView",
+          "id": "aiCodeBuddy.chatView",
           "name": "Agent"
         }
       ]
     },
     "commands": [
       {
-        "command": "localAgent.newTask",
+        "command": "aiCodeBuddy.newTask",
         "title": "New Task",
         "category": "AI Code Buddy",
         "icon": "$(add)"
       },
       {
-        "command": "localAgent.showHistory",
+        "command": "aiCodeBuddy.showHistory",
         "title": "Chat History",
         "category": "AI Code Buddy",
         "icon": "$(history)"
       },
       {
-        "command": "localAgent.setup",
+        "command": "aiCodeBuddy.exportBackup",
+        "title": "Export Backup…",
+        "category": "AI Code Buddy"
+      },
+      {
+        "command": "aiCodeBuddy.importBackup",
+        "title": "Import Backup…",
+        "category": "AI Code Buddy"
+      },
+      {
+        "command": "aiCodeBuddy.setup",
         "title": "Setup Wizard (Providers and Plan/Act Models)",
         "category": "AI Code Buddy",
         "icon": "$(rocket)"
       },
       {
-        "command": "localAgent.saveChat",
+        "command": "aiCodeBuddy.saveChat",
         "title": "Save Chat…",
         "category": "AI Code Buddy",
         "icon": "$(save)"
       },
       {
-        "command": "localAgent.compactNow",
+        "command": "aiCodeBuddy.compactNow",
         "title": "Compact Context Now",
         "category": "AI Code Buddy",
         "icon": "$(fold)"
       },
       {
-        "command": "localAgent.refreshModels",
+        "command": "aiCodeBuddy.refreshModels",
         "title": "Refresh Models",
         "category": "AI Code Buddy",
         "icon": "$(refresh)"
       },
       {
-        "command": "localAgent.setApiKey",
+        "command": "aiCodeBuddy.setApiKey",
         "title": "Set API Key for Active Profile",
         "category": "AI Code Buddy",
         "icon": "$(key)"
       },
       {
-        "command": "localAgent.openSettings",
+        "command": "aiCodeBuddy.openSettings",
         "title": "Connection Settings",
         "category": "AI Code Buddy",
         "icon": "$(gear)"
       },
       {
-        "command": "localAgent.trustFolder",
+        "command": "aiCodeBuddy.trustFolder",
         "title": "Trust This Folder…",
         "category": "AI Code Buddy",
         "icon": "$(shield)"
@@ -111,28 +121,28 @@
     "menus": {
       "view/title": [
         {
-          "command": "localAgent.newTask",
-          "when": "view == localAgent.chatView",
+          "command": "aiCodeBuddy.newTask",
+          "when": "view == aiCodeBuddy.chatView",
           "group": "navigation@1"
         },
         {
-          "command": "localAgent.showHistory",
-          "when": "view == localAgent.chatView",
+          "command": "aiCodeBuddy.showHistory",
+          "when": "view == aiCodeBuddy.chatView",
           "group": "navigation@2"
         },
         {
-          "command": "localAgent.saveChat",
-          "when": "view == localAgent.chatView",
+          "command": "aiCodeBuddy.saveChat",
+          "when": "view == aiCodeBuddy.chatView",
           "group": "navigation@3"
         },
         {
-          "command": "localAgent.refreshModels",
-          "when": "view == localAgent.chatView",
+          "command": "aiCodeBuddy.refreshModels",
+          "when": "view == aiCodeBuddy.chatView",
           "group": "navigation@4"
         },
         {
-          "command": "localAgent.openSettings",
-          "when": "view == localAgent.chatView",
+          "command": "aiCodeBuddy.openSettings",
+          "when": "view == aiCodeBuddy.chatView",
           "group": "navigation@5"
         }
       ]
@@ -140,7 +150,7 @@
     "configuration": {
       "title": "AI Code Buddy",
       "properties": {
-        "localAgent.icon": {
+        "aiCodeBuddy.icon": {
           "type": "string",
           "enum": [
             "regular",
@@ -164,7 +174,7 @@
           "markdownDescription": "The robot icon in the activity bar and on the start screen. The activity bar shows a new icon after the window reloads.",
           "scope": "application"
         },
-        "localAgent.mode": {
+        "aiCodeBuddy.mode": {
           "type": "string",
           "enum": [
             "plan",
@@ -179,7 +189,7 @@
           "default": "act",
           "description": "Plan, Act or Chat mode. Plan and Act can use different models (set them in the setup wizard)."
         },
-        "localAgent.smallContextMode": {
+        "aiCodeBuddy.smallContextMode": {
           "type": "string",
           "enum": [
             "auto",
@@ -194,15 +204,15 @@
           "default": "auto",
           "markdownDescription": "Small context optimizations, for context windows such as 32K: long tool output is cut to an excerpt (the agent can fetch the rest with `read_output`), large files come back as an outline, older tool output is hidden during compaction (observation masking), and tool descriptions are shorter. Also in the chat panel under ⚙ → Context management."
         },
-        "localAgent.costCurrency": {
+        "aiCodeBuddy.costCurrency": {
           "type": "string",
           "default": "USD",
           "pattern": "^[A-Za-z]{3}$",
           "patternErrorMessage": "Use a three-letter currency code such as USD, CNY, JPY or EUR.",
-          "markdownDescription": "Currency for the chat cost estimate, as a three-letter code such as `USD`, `CNY`, `JPY` or `EUR`. Costs in other currencies are converted with `#localAgent.exchangeRates#`. Also in the chat panel under ⚙ → Model prices.",
+          "markdownDescription": "Currency for the chat cost estimate, as a three-letter code such as `USD`, `CNY`, `JPY` or `EUR`. Costs in other currencies are converted with `#aiCodeBuddy.exchangeRates#`. Also in the chat panel under ⚙ → Model prices.",
           "scope": "application"
         },
-        "localAgent.exchangeRates": {
+        "aiCodeBuddy.exchangeRates": {
           "type": "object",
           "additionalProperties": {
             "type": "number",
@@ -212,13 +222,13 @@
           "markdownDescription": "How much of each currency one US dollar buys, for converting costs between currencies, for example `{ \"CNY\": 7.1, \"JPY\": 150 }`. Only needed when prices and the cost display use different currencies. Nothing is fetched from the internet: update the rates yourself now and then. Also in the chat panel under ⚙ → Model prices.",
           "scope": "application"
         },
-        "localAgent.sessionNotesFile": {
+        "aiCodeBuddy.sessionNotesFile": {
           "type": "string",
-          "default": ".local-agent/session-notes.md",
+          "default": ".ai-code-buddy/session-notes.md",
           "markdownDescription": "File (relative to the workspace) where the agent keeps its task notes (`update_task_notes`). The agent re-reads it automatically after every context compaction, and a new task starts with the notes of the previous session. You can edit the file yourself. Leave empty to keep notes in memory only.",
           "scope": "application"
         },
-        "localAgent.windowsPathGuard": {
+        "aiCodeBuddy.windowsPathGuard": {
           "type": "string",
           "enum": [
             "restore",
@@ -234,36 +244,36 @@
           "description": "Windows only: commands that permanently change PATH always need approval, and the user/system PATH is checked after every command the agent runs.",
           "scope": "application"
         },
-        "localAgent.checkProblemsAfterEdits": {
+        "aiCodeBuddy.checkProblemsAfterEdits": {
           "type": "boolean",
           "default": true,
           "description": "After each file edit, report new errors that VS Code finds in the edited file to the model (and count them as mistakes for the fallback model)."
         },
-        "localAgent.compaction.enabled": {
+        "aiCodeBuddy.compaction.enabled": {
           "type": "boolean",
           "default": true,
           "description": "Automatically summarize older messages when the conversation approaches the model's context window."
         },
-        "localAgent.compaction.threshold": {
+        "aiCodeBuddy.compaction.threshold": {
           "type": "number",
           "default": 0.8,
           "minimum": 0.3,
           "maximum": 0.95,
           "description": "Fraction of the context window at which automatic compaction starts (0.8 = 80%)."
         },
-        "localAgent.defaultContextWindow": {
+        "aiCodeBuddy.defaultContextWindow": {
           "type": "number",
           "default": 8192,
           "minimum": 1024,
           "description": "Context window (in tokens) assumed when the server does not report one. You can also set an exact value per connection profile."
         },
-        "localAgent.maxOutputTokens": {
+        "aiCodeBuddy.maxOutputTokens": {
           "type": "number",
           "default": 0,
           "minimum": 0,
           "description": "max_tokens sent with each request. 0 lets the server decide. Room for the reply is always reserved when the context budget is calculated."
         },
-        "localAgent.temperature": {
+        "aiCodeBuddy.temperature": {
           "type": [
             "number",
             "null"
@@ -273,31 +283,31 @@
           "maximum": 2,
           "description": "Sampling temperature. Leave as null to use the server or model default."
         },
-        "localAgent.autoApprove.readOnly": {
+        "aiCodeBuddy.autoApprove.readOnly": {
           "type": "boolean",
           "default": true,
           "description": "Run read-only tools (read_file, list_files, search_files) inside the workspace without asking.",
           "scope": "application"
         },
-        "localAgent.autoApprove.fileEdits": {
+        "aiCodeBuddy.autoApprove.fileEdits": {
           "type": "boolean",
           "default": false,
           "description": "Apply file edits inside the workspace without asking.",
           "scope": "application"
         },
-        "localAgent.autoApprove.commands": {
+        "aiCodeBuddy.autoApprove.commands": {
           "type": "boolean",
           "default": false,
           "description": "Run shell commands without asking. Use with care.",
           "scope": "application"
         },
-        "localAgent.autoApprove.webFetch": {
+        "aiCodeBuddy.autoApprove.webFetch": {
           "type": "boolean",
           "default": false,
           "description": "Fetch web pages (the fetch_url tool) without asking. Addresses on this computer or the local network always ask.",
           "scope": "application"
         },
-        "localAgent.autoApprove.gitPush": {
+        "aiCodeBuddy.autoApprove.gitPush": {
           "type": "string",
           "enum": [
             "ask",
@@ -313,48 +323,48 @@
           "markdownDescription": "Approval for commands that publish changes: `git push` and GitHub CLI commands that create, edit or delete pull requests, releases, repositories, issues and similar (`gh pr create`, `gh release create`, `gh api -X POST`, ...). Pushes made by scripts the agent runs cannot be detected.",
           "scope": "application"
         },
-        "localAgent.chatHistory.maxEntries": {
+        "aiCodeBuddy.chatHistory.maxEntries": {
           "type": "number",
           "default": 300,
           "minimum": 0,
           "markdownDescription": "Chats kept in the chat history (oldest are removed first). 0 turns the history off. Chats are stored in the extension's global storage on this computer.",
           "scope": "application"
         },
-        "localAgent.showDiffBeforeEdits": {
+        "aiCodeBuddy.showDiffBeforeEdits": {
           "type": "boolean",
           "default": true,
           "description": "Open a diff of each proposed file change while waiting for your approval.",
           "scope": "application"
         },
-        "localAgent.maxToolSteps": {
+        "aiCodeBuddy.maxToolSteps": {
           "type": "number",
           "default": 25,
           "minimum": 0,
           "markdownDescription": "How many tool steps the agent may take for one message before it pauses and asks you to continue. **0** means it never pauses. Also set in the Auto-approve panel."
         },
-        "localAgent.commandTimeoutSeconds": {
+        "aiCodeBuddy.commandTimeoutSeconds": {
           "type": "number",
           "default": 120,
           "minimum": 5,
           "description": "Shell commands run by the agent are stopped after this many seconds."
         },
-        "localAgent.commandShell": {
+        "aiCodeBuddy.commandShell": {
           "type": "string",
           "default": "",
           "description": "Shell used for run_command. Leave empty for the default (PowerShell on Windows, $SHELL or /bin/bash elsewhere). Examples: cmd.exe, pwsh, C:\\Program Files\\Git\\bin\\bash.exe",
           "scope": "application"
         },
-        "localAgent.autoSaveChat": {
+        "aiCodeBuddy.autoSaveChat": {
           "type": "boolean",
           "default": false,
           "description": "Automatically save each chat session to the chat folder after every reply. Each session gets its own file; New Task starts a new one."
         },
-        "localAgent.chatSaveFolder": {
+        "aiCodeBuddy.chatSaveFolder": {
           "type": "string",
           "default": "",
           "description": "Folder for saved chat sessions. Relative paths are resolved against the workspace folder and ~ is your home folder. Empty: a 'chat-sessions' folder in the workspace. Updated when you save a chat."
         },
-        "localAgent.chatSaveFormat": {
+        "aiCodeBuddy.chatSaveFormat": {
           "type": "string",
           "enum": [
             "markdown",
@@ -367,18 +377,18 @@
           "default": "markdown",
           "description": "File format for saved chat sessions."
         },
-        "localAgent.chatFileNameTemplate": {
+        "aiCodeBuddy.chatFileNameTemplate": {
           "type": "string",
           "default": "chat-{date}-{time}-{title}",
           "markdownDescription": "Pattern for the names of saved chat files (without extension). Placeholders: `{date}` (2026-12-18), `{time}` (1432), `{title}` (first words of the task), `{workspace}` (folder name). Include `{date}`, `{time}` or `{title}` so chats do not overwrite each other."
         },
-        "localAgent.customInstructions": {
+        "aiCodeBuddy.customInstructions": {
           "type": "string",
           "default": "",
           "editPresentation": "multilineText",
           "markdownDescription": "System prompt: your own instructions for the model, sent with every request (e.g. coding style, language, project conventions). How they are used is set by **Custom Instructions Mode**. Also editable under ⚙ → System prompt."
         },
-        "localAgent.customInstructionsMode": {
+        "aiCodeBuddy.customInstructionsMode": {
           "type": "string",
           "enum": [
             "add",
@@ -391,10 +401,10 @@
           "default": "add",
           "markdownDescription": "How the system prompt (**Custom Instructions**) is used."
         },
-        "localAgent.projectRules": {
+        "aiCodeBuddy.projectRules": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "Load project rules (`AGENTS.md`, `.clinerules`, `.local-agent/rules/`) and project skills (`.local-agent/skills/`, `.claude/skills/`) from trusted workspace folders. Rules and skills in `~/.local-agent/` are always loaded."
+          "markdownDescription": "Load project rules (`AGENTS.md`, `.clinerules`, `.ai-code-buddy/rules/`) and project skills (`.ai-code-buddy/skills/`, `.claude/skills/`) from trusted workspace folders. Rules and skills in `~/.ai-code-buddy/` are always loaded. Folders named `.local-agent` from before version 1.0 are read where no `.ai-code-buddy` folder exists."
         }
       }
     }
@@ -416,11 +426,11 @@
       "supported": "limited",
       "description": "In untrusted folders the agent does not load project rules, skills or session notes from the folder, and every file edit and command needs your approval.",
       "restrictedConfigurations": [
-        "localAgent.customInstructions",
-        "localAgent.chatSaveFolder",
-        "localAgent.autoSaveChat",
-        "localAgent.projectRules",
-        "localAgent.customInstructionsMode"
+        "aiCodeBuddy.customInstructions",
+        "aiCodeBuddy.chatSaveFolder",
+        "aiCodeBuddy.autoSaveChat",
+        "aiCodeBuddy.projectRules",
+        "aiCodeBuddy.customInstructionsMode"
       ]
     }
   }

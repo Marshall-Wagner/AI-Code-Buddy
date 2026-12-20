@@ -13,6 +13,7 @@ import {
   robotIconSvg,
 } from './icon';
 import { IconView } from './protocol';
+import { SECTION } from './settings';
 
 /**
  * Applies the chosen icon. VS Code reads the activity-bar icon from the extension's files when the
@@ -52,7 +53,7 @@ export class IconManager implements vscode.Disposable {
   }
 
   private choice(): IconChoice {
-    return parseIconChoice(vscode.workspace.getConfiguration('localAgent').get<string>('icon'));
+    return parseIconChoice(vscode.workspace.getConfiguration(SECTION).get<string>('icon'));
   }
 
   private get iconFile(): string {
@@ -130,7 +131,7 @@ export class IconManager implements vscode.Disposable {
 
   async setChoice(choice: IconChoice): Promise<void> {
     const before = this.choice();
-    await vscode.workspace.getConfiguration('localAgent').update('icon', choice === 'regular' ? undefined : choice, vscode.ConfigurationTarget.Global);
+    await vscode.workspace.getConfiguration(SECTION).update('icon', choice === 'regular' ? undefined : choice, vscode.ConfigurationTarget.Global);
     // The same choice again (e.g. another custom image) changes no setting, so no change event follows.
     if (before === choice) await this.refresh();
   }
@@ -176,6 +177,29 @@ export class IconManager implements vscode.Disposable {
     }
     // Outside the try: a failure to save the setting is reported as such by the caller, not as a bad image.
     await this.setChoice('custom');
+  }
+
+  /** The user's own icon image, for a backup. */
+  async exportCustom(): Promise<{ ext: string; base64: string } | undefined> {
+    const custom = await this.customImage();
+    return custom ? { ext: custom.ext, base64: custom.data.toString('base64') } : undefined;
+  }
+
+  /** Restores the icon image from a backup (checked like a picked image). */
+  async importCustom(image: { ext: string; base64: string }): Promise<boolean> {
+    const ext = String(image.ext).toLowerCase();
+    if (!(ext in CUSTOM_ICON_TYPES) || typeof image.base64 !== 'string') return false;
+    const data = Buffer.from(image.base64, 'base64');
+    try {
+      customIconSvg(data, ext);
+    } catch {
+      return false;
+    }
+    await fs.mkdir(this.storageDir, { recursive: true });
+    for (const other of Object.keys(CUSTOM_ICON_TYPES)) await fs.rm(path.join(this.storageDir, `custom-icon${other}`), { force: true });
+    await fs.writeFile(path.join(this.storageDir, `custom-icon${ext}`), data);
+    await this.refresh();
+    return true;
   }
 
   dispose(): void {

@@ -1,7 +1,7 @@
 /**
  * Recognizes commands that publish or change things outside this computer: `git push` and GitHub CLI
  * commands that create, edit or delete pull requests, releases, repositories, issues and so on.
- * Their approval is governed by a separate setting (localAgent.autoApprove.gitPush).
+ * Their approval is governed by a separate setting (aiCodeBuddy.autoApprove.gitPush).
  *
  * Two different questions, answered differently on purpose:
  *  - Does the command line push? Answered generously, so "Ask" and "Block" are hard to get around: every

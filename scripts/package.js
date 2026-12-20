@@ -1,5 +1,4 @@
-// Builds releases/ai-code-buddy-<version>.vsix. The extension ID stays local.local-ai-agent (VSCodium keeps
-// connections, API keys and chats under it), so the file name is set here instead of coming from "name".
+// Builds releases/ai-code-buddy-<version>.vsix (the extension ID is marshall-wagner.ai-code-buddy).
 const { execFileSync } = require('child_process');
 const path = require('path');
 const { version } = require('../package.json');

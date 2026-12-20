@@ -73,7 +73,14 @@ export const workspace = {
 };
 
 /** Scripted answers for input boxes and message dialogs (each call takes the next one; empty = dismissed). */
-export const answers = { input: [] as Array<string | undefined>, message: [] as Array<string | undefined>, shown: [] as string[] };
+export const answers = {
+  input: [] as Array<string | undefined>,
+  message: [] as Array<string | undefined>,
+  shown: [] as string[],
+  /** Files chosen in save and open dialogs (empty = cancelled). */
+  save: [] as Array<Uri | undefined>,
+  open: [] as Array<Uri[] | undefined>,
+};
 
 export const window = {
   activeTextEditor: undefined as unknown,
@@ -90,7 +97,8 @@ export const window = {
     return undefined;
   },
   showInputBox: async (..._args: unknown[]) => answers.input.shift(),
-  showOpenDialog: async (..._args: unknown[]) => undefined,
+  showOpenDialog: async (..._args: unknown[]) => answers.open.shift(),
+  showSaveDialog: async (..._args: unknown[]) => answers.save.shift(),
   showTextDocument: async (..._args: unknown[]) => undefined,
   tabGroups: { all: [] as Array<{ tabs: unknown[] }>, close: async () => true },
 };

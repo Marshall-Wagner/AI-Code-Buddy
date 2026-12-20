@@ -3,7 +3,7 @@ import * as path from 'path';
 
 /** Shows proposed file changes in VS Code's diff editor using in-memory documents. */
 export class DiffPreview implements vscode.TextDocumentContentProvider {
-  static readonly scheme = 'local-agent-diff';
+  static readonly scheme = 'ai-code-buddy-diff';
   private readonly docs = new Map<string, string>();
   private counter = 0;
 
