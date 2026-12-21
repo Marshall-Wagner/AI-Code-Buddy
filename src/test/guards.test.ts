@@ -88,3 +88,56 @@ test('commands that permanently change PATH are recognized; session-only changes
   assert.equal(pathModifyingCommand('export PATH="$HOME/bin:$PATH"'), undefined);
   assert.equal(pathModifyingCommand('npm test'), undefined);
 });
+
+test('loop guard: the same calls with the same results, round and round (A, B, A, B, ...), get a note, a warning, then a pause', () => {
+  const { LoopGuard } = require('../agent/loopGuard') as typeof import('../agent/loopGuard');
+  const g = new LoopGuard();
+  const A = () => g.observe('run_command', '{"command":"curl.exe -sI https://repo.example/ktor/"}', 'Exit code: 0\nHTTP/1.1 404 Not Found');
+  const B = () => g.observe('run_command', '{"command":"curl.exe -s https://repo.example/"}', 'Exit code: 0\nktor-server-webjars/');
+  assert.equal(A(), undefined);
+  assert.equal(B(), undefined);
+  const a2 = A()!;
+  assert.deepEqual([a2.times, a2.since, a2.mistake, a2.pause], [2, 2, false, false]);
+  assert.match(a2.note, /^Note: you already made this exact run_command call \(2 tool calls ago\) and got the same result/);
+  assert.equal(B()!.times, 2);
+  const a3 = A()!;
+  assert.deepEqual([a3.times, a3.mistake, a3.pause], [3, true, false]);
+  assert.match(a3.note, /^Warning: this is the 3rd time/);
+  B();
+  const a4 = A()!;
+  assert.deepEqual([a4.times, a4.pause], [4, true]);
+  assert.match(a4.note, /^Stopped:/);
+
+  // A repeat right after itself.
+  const g2 = new LoopGuard();
+  g2.observe('read_file', '{"path":"a.ts"}', 'x');
+  assert.match(g2.observe('read_file', '{"path":"a.ts"}', 'x')!.note, /\(just before this\)/);
+});
+
+test('loop guard: a different result, different arguments, or a reset is not a loop; key order and spacing do not matter', () => {
+  const { LoopGuard, LOOP_WINDOW } = require('../agent/loopGuard') as typeof import('../agent/loopGuard');
+  const g = new LoopGuard();
+  // Running the tests again after an edit: same call, new result.
+  assert.equal(g.observe('run_command', '{"command":"npm test"}', 'Exit code: 1\n3 failed'), undefined);
+  assert.equal(g.observe('run_command', '{"command":"npm test"}', 'Exit code: 1\n1 failed'), undefined);
+  assert.equal(g.observe('run_command', '{"command":"npm test"}', 'Exit code: 0\nall passed'), undefined);
+  // The same arguments written differently.
+  g.observe('read_file', '{"path":"a.ts","start_line":1}', 'text');
+  assert.equal(g.observe('read_file', '{ "start_line": 1,  "path": "a.ts" }', 'text')!.times, 2);
+  // After a reset (compaction, or a message from the user) the earlier calls no longer count.
+  g.reset();
+  assert.equal(g.observe('read_file', '{"path":"a.ts","start_line":1}', 'text'), undefined);
+  // Only the last LOOP_WINDOW calls are compared.
+  const w = new LoopGuard();
+  w.observe('list_files', '{}', 'a\nb');
+  for (let i = 0; i < LOOP_WINDOW; i++) w.observe('read_file', `{"path":"f${i}.ts"}`, `content ${i}`);
+  assert.equal(w.observe('list_files', '{}', 'a\nb'), undefined);
+});
+
+test('a successful call that the loop guard flags counts as a repeated-call mistake', () => {
+  const t = new MistakeTracker(4);
+  assert.equal(t.observe({ name: 'run_command', args: '{}', output: 'Exit code: 0\nok' }), undefined);
+  assert.equal(t.observe({ name: 'run_command', args: '{}', output: 'Exit code: 0\nok', repeated: true }), 'repeated-call');
+  assert.equal(t.observe({ name: 'run_command', args: '{}', output: 'Exit code: 0\nok', repeated: true }), 'repeated-call');
+  assert.equal(t.shouldFallBack, true, 'two loop warnings reach a threshold of 4');
+});

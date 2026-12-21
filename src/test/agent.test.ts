@@ -40,6 +40,8 @@ let homeDir = '';
 let modelExtra: Record<string, unknown> = {};
 /** Extra fields of every usage report (e.g. a reported cost). */
 let usageExtra: Record<string, unknown> = {};
+/** Runs before each scripted reply (e.g. to change a file between two reads of it). */
+let beforeReply: (() => void) | undefined;
 
 function estimateUsage(body: any): number {
   return Math.ceil((JSON.stringify(body.messages).length + JSON.stringify(body.tools ?? []).length) / 3.5);
@@ -73,6 +75,7 @@ before(async () => {
         return send(400, { error: { message: 'The reasoning_content in the thinking mode must be passed back to the API.' } });
       }
       chatRequests.push(body);
+      beforeReply?.();
       const reply = script.shift() ?? { text: 'done' };
       if ('error' in reply) return send(reply.status ?? 400, { error: { message: reply.error } });
       const chunks: unknown[] = [];
@@ -106,6 +109,7 @@ beforeEach(() => {
   requireReasoning = false;
   modelExtra = {};
   usageExtra = {};
+  beforeReply = undefined;
   workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-test-'));
   mock.workspace.workspaceFolders = [{ uri: mock.Uri.file(workdir) }];
   for (const k of Object.keys(mock.settings)) delete mock.settings[k];
@@ -290,6 +294,9 @@ test('agent compacts automatically when the context fills up', async () => {
 
 test('tier 1: re-reading the same file is compacted without any model call', async () => {
   fs.writeFileSync(path.join(workdir, 'same.txt'), 'S'.repeat(3000));
+  // The file changes between reads (as after an edit), so the reads are not a loop.
+  let version = 0;
+  beforeReply = () => fs.writeFileSync(path.join(workdir, 'same.txt'), `${'S'.repeat(3000)}\nversion ${++version}`);
   mock.settings['aiCodeBuddy.compaction.threshold'] = 0.5;
   const { agent, posted } = await makeAgent(10000);
   script = [1, 2, 3, 4, 5].map(() => ({ tools: [{ name: 'read_file', args: { path: 'same.txt' } }] }));
@@ -953,6 +960,8 @@ test('settings: in untrusted folders only restricted settings ignore the workspa
 
 test('tool step limit: pauses with Continue and Never pause; 0 means the agent never pauses', async () => {
   fs.writeFileSync(path.join(workdir, 'a.txt'), 'a\n');
+  let version = 0;
+  beforeReply = () => fs.writeFileSync(path.join(workdir, 'a.txt'), `a ${++version}\n`); // not a loop
   const read = { tools: [{ name: 'read_file', args: { path: 'a.txt' } }] };
   mock.settings['aiCodeBuddy.maxToolSteps'] = 2;
   const { agent, posted } = await makeAgent();
@@ -1883,6 +1892,8 @@ test('session notes: a project that has the notes file from before 1.0 keeps usi
 test('long chats: older tool cards are shortened in memory and in the view, while everything saved to disk stays full', async () => {
   const lines = Array.from({ length: 400 }, (_, i) => `line ${i} of a long file`).join('\n'); // about 9 KB
   fs.writeFileSync(path.join(workdir, 'big.txt'), lines);
+  let version = 0;
+  beforeReply = () => fs.writeFileSync(path.join(workdir, 'big.txt'), `${lines}\nversion ${++version}`); // not a loop
   mock.settings['aiCodeBuddy.maxToolSteps'] = 0;
   const historyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-hist-'));
   const { agent, posted, workspaceState } = await makeAgent(1_000_000, {}, quietPathIO, { historyDir });
@@ -2125,5 +2136,34 @@ test('chat times: items carry their creation time in the id; a tool card records
   const { updateUiSetting } = require('../settings') as typeof import('../settings');
   await updateUiSetting('showTimestamps', false);
   assert.equal(mock.settings['aiCodeBuddy.showTimestamps'], false);
+  agent.dispose();
+});
+
+test('loop guard: a model alternating two calls with the same results is told so, then paused, even when the step limit is off', async () => {
+  mock.settings['aiCodeBuddy.maxToolSteps'] = 0; // never pause
+  fs.writeFileSync(path.join(workdir, 'a.txt'), 'hello\n');
+  const { agent, posted } = await makeAgent();
+  const A = { tools: [{ name: 'read_file', args: { path: 'a.txt' } }] };
+  const B = { tools: [{ name: 'list_files', args: {} }] };
+  script = [A, B, A, B, A, B, A, B, A, B, { text: 'never reached' }];
+  await agent.send('Find the ktor static content package');
+
+  // A, B, A, B, A, B, A: the 4th identical result stops the task; nothing more is sent to the model.
+  assert.equal(chatRequests.length, 7);
+  const results = (agent as any).history.filter((m: any) => m.role === 'tool').map((m: any) => String(m.content));
+  assert.equal(results.length, 7);
+  assert.doesNotMatch(results[1], /Note:/);
+  assert.match(results[2], /Note: you already made this exact read_file call \(2 tool calls ago\) and got the same result/);
+  assert.match(results[4], /Warning: this is the 3rd time you made this exact read_file call/);
+  const pause = posted.filter((m) => m.type === 'item/add' && m.item.type === 'notice').map((m) => m.item).find((n: any) => n.action?.id === 'continueLoop');
+  assert.ok(pause, 'paused with a Continue button');
+  assert.match(pause.text, /going round in circles\. It made the same read_file call 4 times/);
+  // The chat shows the note under the tool card as well.
+  assert.ok(posted.some((m) => m.type === 'item/update' && typeof m.patch.output === 'string' && /Note: you already made this exact/.test(m.patch.output)));
+
+  // Continue: a new turn that tells the model what went wrong.
+  script = [{ text: 'I will try a different approach.' }];
+  await agent.noticeAction(pause.id, 'continueLoop');
+  assert.match(chatRequests.at(-1).messages.at(-1).content, /You were repeating the same tool calls/);
   agent.dispose();
 });

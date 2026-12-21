@@ -16,9 +16,9 @@ What it does:
 
 ## Install
 
-Download ai-code-buddy-1.1.0.vsix from the Releases page and install it:
+Download ai-code-buddy-1.1.1.vsix from the Releases page and install it:
 
-    codium --install-extension ai-code-buddy-1.1.0.vsix   # or: code --install-extension ...
+    codium --install-extension ai-code-buddy-1.1.1.vsix   # or: code --install-extension ...
 
 Then reload every open window with Developer: Reload Window.
 
@@ -109,7 +109,7 @@ After a plan, "Act on this plan" switches to Act mode and carries it out, keepin
 
 ### Fallback model
 
-In Act mode, each tool result is checked for mistakes: invalid tool calls, edits that don't match the file, paths that don't exist, shell errors such as "command not found", repeating an action that already failed, new errors VS Code reports in a file the agent just edited (these are also passed back to the model so it can fix them), and damage to the Windows PATH. A failing test run doesn't count, since that's part of normal work. After a set number of mistakes in a row, three by default or right away for PATH damage, the fallback model takes over the rest of the task with a summary of what went wrong. Your next message goes back to the Act model.
+In Act mode, each tool result is checked for mistakes: invalid tool calls, edits that don't match the file, paths that don't exist, shell errors such as "command not found", repeating an action that already failed, repeating the same call with the same result for the third time, new errors VS Code reports in a file the agent just edited (these are also passed back to the model so it can fix them), and damage to the Windows PATH. A failing test run doesn't count, since that's part of normal work. After a set number of mistakes in a row, three by default or right away for PATH damage, the fallback model takes over the rest of the task with a summary of what went wrong. Your next message goes back to the Act model.
 
 ### Windows PATH guard
 
@@ -225,6 +225,8 @@ The Auto-approve bar above the input box shows what runs without asking. Click i
 | Pause after N tool steps | How many tool steps the agent takes for one message before it pauses (25 by default). Tick Never pause to let it run until the task is done. |
 
 When the agent pauses at that limit, the notice has two buttons: Continue keeps going, and Never pause turns the limit off and keeps going.
+
+The agent also pauses when it goes round in circles, even with Never pause ticked: when the same tool call gives the same result four times within its last 30 tool calls, for example two commands it keeps alternating between. Before that, the second time, the model is told it already has that result, and the third time it gets a warning that also counts as a mistake for the fallback model. Running something again that now gives a different result, such as the tests after an edit, isn't a repeat. After compaction, or after you send a message, the count starts over, since a repeat can be needed then. Continue lets the agent carry on and tells it that it was repeating itself.
 
 The Git push / GitHub setting covers git push and GitHub CLI commands that change something, such as gh pr create, gh release create, gh repo delete, gh issue comment, gh workflow run, and gh api calls that write. Commands are parsed, so a push is caught inside a longer command line (git commit -m x && git push), behind wrappers such as sudo or timeout, through cmd /c, pwsh -Command or bash -c, and when git is called by its full path. Text inside quoted arguments, as in git commit -m "fix git push", isn't mistaken for a command. With Block, the command isn't run and the model is told to leave publishing to you.
 

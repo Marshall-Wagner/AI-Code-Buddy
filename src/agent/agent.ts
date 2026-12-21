@@ -104,6 +104,7 @@ import {
   usageKey,
 } from '../pricing';
 import { MistakeTracker } from './mistakes';
+import { LoopGuard, LOOP_WINDOW } from './loopGuard';
 import { EMPTY_CONTEXT, loadProjectContext, ProjectContext, readSkill } from './projectContext';
 import { analyzePathChange, describePathChange, PathGuardIO, pathModifyingCommand, PathSnapshot, windowsPathIO } from './pathGuard';
 import { analyzeRemoteChange } from './gitGuard';
@@ -246,6 +247,11 @@ const HISTORY_KEY_SECRET = 'aiCodeBuddy.historyKey';
 
 type CompactReason = 'auto' | 'manual' | 'overflow';
 type ItemPatch = Partial<Omit<UiAssistant, 'id' | 'type'>> | Partial<Omit<UiTool, 'id' | 'type'>> | Partial<Omit<UiNotice, 'id' | 'type'>>;
+
+/** A tool result for comparing with earlier ones: a shortened output gets a new number each time it is saved. */
+function comparableOutput(output: string): string {
+  return output.replace(/\[Long output shortened: [^\]]*\]/g, '[long output]');
+}
 
 class CancelledError extends Error {
   constructor() {
@@ -1490,6 +1496,9 @@ export class Agent implements vscode.Disposable {
     let client = await this.client(profile);
     const fallback = mode === 'act' ? this.fallbackProfile() : undefined;
     const tracker = new MistakeTracker(this.profiles.modelSetup().fallbackAfter);
+    // Successful calls repeated with the same results (a loop the mistake tracker does not see).
+    const loops = new LoopGuard();
+    let compactionsSeen = this.compactions;
     let onFallback = false;
     const text = prompt || (images.length ? 'Look at the attached image(s).' : '');
     if (!this.originalTask) this.originalTask = text.length > 4000 ? `${text.slice(0, 4000)}…` : text;
@@ -1640,6 +1649,12 @@ export class Agent implements vscode.Disposable {
 
       steps++;
       let stop = false;
+      // After compaction the earlier results are gone from the context: repeating a call is legitimate again.
+      if (this.compactions !== compactionsSeen) {
+        compactionsSeen = this.compactions;
+        loops.reset();
+      }
+      let loopPause: { name: string; times: number } | undefined;
       for (const call of toolCalls) {
         if (signal.aborted || stop) {
           this.history.push({
@@ -1651,7 +1666,16 @@ export class Agent implements vscode.Disposable {
           });
           continue;
         }
-        const outcome = await this.runToolCall(call, signal, settings, mode);
+        let toolItemId: string | undefined;
+        const outcome = await this.runToolCall(call, signal, settings, mode, (id) => (toolItemId = id));
+        // The same call with the same result as before: tell the model (and the user), and stop a loop.
+        const loop = outcome.rejected ? undefined : loops.observe(call.function.name, call.function.arguments ?? '', comparableOutput(outcome.output));
+        if (loop) {
+          outcome.output += `\n\n${loop.note}`;
+          if (toolItemId) this.appendToolNote(toolItemId, loop.note);
+          this.log.appendLine(`[loop] ${model}: ${call.function.name} gave the same result ${loop.times} times within the last ${LOOP_WINDOW} tool calls`);
+          if (loop.pause && !loopPause) loopPause = { name: call.function.name, times: loop.times };
+        }
         this.history.push({ role: 'tool', tool_call_id: call.id, content: outcome.output });
         if (outcome.rejected && !outcome.feedback) stop = true;
         if (mode === 'act' && !onFallback) {
@@ -1662,6 +1686,7 @@ export class Agent implements vscode.Disposable {
             rejected: outcome.rejected,
             newProblems: outcome.newProblems,
             pathDamage: outcome.pathDamage,
+            repeated: loop?.mistake,
           });
           if (kind) this.log.appendLine(`[mistakes] ${model}: ${kind}`);
         }
@@ -1685,11 +1710,24 @@ export class Agent implements vscode.Disposable {
         this.resetCalibration();
         this.contextInfo = this.computeContextInfo(fallback);
         this.history.push({ role: 'user', content: tracker.recoveryPrompt() });
+        loops.reset();
         this.postUsage();
         continue;
       }
       if (stop) {
         this.addNotice('info', 'Action rejected. Tell the agent how to proceed.');
+        break;
+      }
+      // A loop stops the task even when the step limit is off.
+      if (loopPause) {
+        this.addItem<UiNotice>({
+          type: 'notice',
+          level: 'warning',
+          text:
+            `Paused: the agent seems to be going round in circles. It made the same ${loopPause.name} call ${loopPause.times} times ` +
+            `and got the same result each time. Tell it what to do differently, or let it continue.`,
+          action: { id: 'continueLoop', label: 'Continue' },
+        });
         break;
       }
       // 0 = never pause. Read live, so a change in the Auto-approve panel applies to the running task.
@@ -1704,8 +1742,8 @@ export class Agent implements vscode.Disposable {
         });
         break;
       }
-      // Messages the user sent meanwhile go to the model with the next request.
-      this.deliverQueuedBetweenSteps();
+      // Messages the user sent meanwhile go to the model with the next request (and may ask for a repeat).
+      if (this.deliverQueuedBetweenSteps()) loops.reset();
     }
   }
 
@@ -1714,11 +1752,11 @@ export class Agent implements vscode.Disposable {
    * task, so the user can steer the agent or ask something while it works. A slash command (and whatever
    * was queued after it) still waits until the agent is done, since it prepares a turn of its own.
    */
-  private deliverQueuedBetweenSteps(): void {
-    if (this.queuePaused) return;
+  private deliverQueuedBetweenSteps(): boolean {
+    if (this.queuePaused) return false;
     const taken: Array<{ id: string; text: string; images: SendImage[] }> = [];
     while (this.queue.length && !parseSlashCommand(this.queue[0].text)) taken.push(this.queue.shift()!);
-    if (!taken.length) return;
+    if (!taken.length) return false;
     const texts = taken.map((q) => q.text || (q.images.length ? 'Look at the attached image(s).' : '')).filter(Boolean);
     this.pushUserMessage(
       `[The user sent this while you were working. Take it into account (answer it if it is a question), then carry on with the task unless it says otherwise.]\n${texts.join('\n\n')}`,
@@ -1734,6 +1772,7 @@ export class Agent implements vscode.Disposable {
     this.log.appendLine(`[queue] ${taken.length} queued message(s) sent to the model between tool steps.`);
     this.persist();
     void this.postState();
+    return true;
   }
 
   private pushUserMessage(text: string, images: ImageAttachment[] = []): void {
@@ -1966,6 +2005,16 @@ export class Agent implements vscode.Disposable {
       await this.startTurn('▶ Continue', '[The user let you continue.] Carry on with the task from where you stopped.', []);
       return;
     }
+    if (action === 'continueLoop') {
+      if (this.working) return;
+      this.updateItem(itemId, { action: undefined });
+      await this.startTurn(
+        '▶ Continue',
+        '[The user let you continue.] You were repeating the same tool calls and getting the same results. Do not repeat them: use the results you already have, try a different approach, or explain what is blocking you.',
+        [],
+      );
+      return;
+    }
     if (action === 'openTaskWorkspace') {
       if (this.taskId) await this.openHistoryWorkspace(this.taskId);
       return;
@@ -2018,7 +2067,14 @@ export class Agent implements vscode.Disposable {
     }
   }
 
-  private async runToolCall(call: ToolCall, signal: AbortSignal, settings: AgentSettings, mode: AgentMode): Promise<ToolResult> {
+  /** `onItem` gets the id of the tool card as soon as it is shown. */
+  private async runToolCall(
+    call: ToolCall,
+    signal: AbortSignal,
+    settings: AgentSettings,
+    mode: AgentMode,
+    onItem?: (id: string) => void,
+  ): Promise<ToolResult> {
     const name = call.function.name;
     const raw = (call.function.arguments ?? '').trim();
     let args: Record<string, unknown> = {};
@@ -2040,6 +2096,7 @@ export class Agent implements vscode.Disposable {
       status: 'running',
       output: '',
     });
+    onItem?.(item.id);
     if (parseError) {
       const output = `Error: the arguments for ${name} are not valid JSON (${parseError}). Call the tool again with a valid JSON object.`;
       this.updateItem(item.id, { status: 'error', output });
@@ -2164,6 +2221,13 @@ export class Agent implements vscode.Disposable {
     } finally {
       this.commandControls.delete(item.id);
     }
+  }
+
+  /** Adds a note under a finished tool card's output (the model gets the same note with the result). */
+  private appendToolNote(id: string, note: string): void {
+    const item = this.itemIndex.get(id);
+    if (!item || item.type !== 'tool') return;
+    this.updateItem(id, { output: clipText(`${item.output}\n\n${note}`, MAX_UI_OUTPUT) });
   }
 
   /** The chat's buttons on a running command: stop it (the task goes on), or continue while it keeps running. */

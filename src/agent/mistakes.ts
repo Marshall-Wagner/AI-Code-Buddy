@@ -35,6 +35,8 @@ export interface ToolObservation {
   newProblems?: number;
   /** Set when the PATH guard found damage. */
   pathDamage?: string;
+  /** The loop guard saw this exact call give this exact result several times. */
+  repeated?: boolean;
 }
 
 const COMMAND_MISTAKE =
@@ -72,6 +74,8 @@ export class MistakeTracker {
     let kind = classifyToolOutcome(o);
     const key = `${o.name}:${o.args.replace(/\s+/g, '')}`;
     if (kind && kind !== 'path-damage' && this.lastFailedCall === key) kind = 'repeated-call';
+    // A successful call that only repeats itself is not progress either.
+    if (!kind && o.repeated) kind = 'repeated-call';
 
     if (!kind) {
       // Real progress resets the streak; a legitimate failure (e.g. failing tests) neither counts nor resets.
