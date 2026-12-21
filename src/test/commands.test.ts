@@ -104,3 +104,53 @@ test('images count toward the token estimate and old ones are pruned', () => {
   assert.match(out.history[0].content, /\[Attached image\(s\) removed to save context: shot\.png\]/);
   assert.equal((out.history[2] as any).images.length, 1, 'recent image kept');
 });
+
+test('command paths: spaces without quotes, quotes, @-mentions, absolute paths, and words after the path', async () => {
+  const fs = require('node:fs') as typeof import('node:fs');
+  const os = require('node:os') as typeof import('node:os');
+  const path = require('node:path') as typeof import('node:path');
+  const { splitLeadingPath, resolveExisting, firstWord, cleanPath } = require('../agent/commandPaths') as typeof import('../agent/commandPaths');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cmd-paths-'));
+  fs.mkdirSync(path.join(root, 'image server (secure)', 'src'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'image server (secure)', 'src', 'App.kt'), 'fun main() {}\n');
+
+  let r = await splitLeadingPath('image server (secure)/src security and error handling', [root]);
+  assert.equal(r.target?.abs, path.join(root, 'image server (secure)', 'src'));
+  assert.equal(r.target?.isFile, false);
+  assert.equal(r.rest, 'security and error handling');
+  r = await splitLeadingPath('"image server (secure)" check the build', [root]);
+  assert.equal(r.target?.abs, path.join(root, 'image server (secure)'));
+  assert.equal(r.rest, 'check the build');
+  r = await splitLeadingPath('@image server (secure)/src/App.kt', [root]);
+  assert.equal(r.target?.isFile, true);
+  assert.equal(r.rest, '');
+  r = await splitLeadingPath(path.join(root, 'image server (secure)'), []);
+  assert.ok(r.target, 'absolute path');
+  r = await splitLeadingPath('correctness please', [root]);
+  assert.equal(r.target, undefined);
+  assert.equal(r.rest, 'correctness please');
+  // A second workspace folder is searched too.
+  assert.ok(await resolveExisting('src', [os.tmpdir(), path.join(root, 'image server (secure)')]));
+  assert.equal(firstWord('  "a b" c'), '"a b"');
+  assert.equal(cleanPath(' @"src/x" '), 'src/x');
+});
+
+test('command paths: a name is found deeper in the project; several places are all listed; build folders are skipped', async () => {
+  const fs = require('node:fs') as typeof import('node:fs');
+  const os = require('node:os') as typeof import('node:os');
+  const path = require('node:path') as typeof import('node:path');
+  const { findByName } = require('../agent/commandPaths') as typeof import('../agent/commandPaths');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cmd-find-'));
+  for (const d of ['server/src/main/kotlin', 'android/app/src', 'node_modules/pkg/src', 'server/build/kotlin']) fs.mkdirSync(path.join(root, d), { recursive: true });
+  fs.writeFileSync(path.join(root, 'server/src/main/kotlin/Application.kt'), '');
+  const ignored = new Set(['node_modules', 'build']);
+  const rel = (list: string[]) => list.map((p) => path.relative(root, p).split(path.sep).join('/'));
+
+  assert.deepEqual(rel(await findByName([root], 'kotlin', ignored)), ['server/src/main/kotlin'], 'not the one in build/');
+  assert.deepEqual(rel(await findByName([root], 'Application.kt', ignored)), ['server/src/main/kotlin/Application.kt']);
+  assert.deepEqual(rel(await findByName([root], 'main/kotlin/', ignored)), ['server/src/main/kotlin'], 'the end of a path');
+  assert.deepEqual(rel(await findByName([root], 'src', ignored)).sort(), ['android/app/src', 'server/src']);
+  assert.deepEqual(rel(await findByName([root], 'APPLICATION.KT', ignored, { platform: 'win32' })), ['server/src/main/kotlin/Application.kt']);
+  assert.deepEqual(await findByName([root], 'nothing', ignored), []);
+  assert.deepEqual(await findByName([root], '../x', ignored), [], 'never outside the workspace');
+});

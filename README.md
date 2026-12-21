@@ -16,9 +16,9 @@ What it does:
 
 ## Install
 
-Download ai-code-buddy-1.1.2.vsix from the Releases page and install it:
+Download ai-code-buddy-1.1.3.vsix from the Releases page and install it:
 
-    codium --install-extension ai-code-buddy-1.1.2.vsix   # or: code --install-extension ...
+    codium --install-extension ai-code-buddy-1.1.3.vsix   # or: code --install-extension ...
 
 Then reload every open window with Developer: Reload Window.
 
@@ -350,7 +350,7 @@ Type / in the input box to see the list.
 
 | Command | What it does |
 |---|---|
-| /code-review [path or focus] | Reviews your uncommitted changes, or the given file or folder, and lists the findings by severity with file, line and a suggested fix |
+| /code-review [path] [focus] | Reviews your uncommitted changes, or the given file or folder, and lists the findings by severity with file, line and a suggested fix. Words after the path say what to pay attention to, as in /code-review server security |
 | /explain [path] | Explains the selected code, the active file or the given file |
 | /fix [path] | Sends the errors and warnings VS Code reports for a file and asks the agent to fix them |
 | /compact [focus] | Compacts the context now, optionally focusing the summary on something |
@@ -359,6 +359,8 @@ Type / in the input box to see the list.
 | /notes | Opens the session notes file |
 | /rules | Shows and reloads the rules and skills |
 | /new, /mode plan\|act\|chat, /settings, /help | Starts a new task, switches mode, opens the settings, lists the commands |
+
+A path can be relative to the workspace folder or absolute, and needs no quotes even with spaces in it. A name on its own, such as src or App.kt, is also found deeper in the project; if it's in several places, you get a list to choose from.
 
 ## Settings
 

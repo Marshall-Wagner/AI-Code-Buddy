@@ -10,7 +10,7 @@ export const SLASH_COMMANDS: SlashCommandInfo[] = [
   { name: 'help', description: 'List the available commands' },
   { name: 'new', description: 'Start a new task (clears the conversation)' },
   { name: 'compact', args: '[focus]', description: 'Compact the context now; optionally say what the summary should focus on' },
-  { name: 'code-review', args: '[path or focus]', description: 'Review your uncommitted git changes, or a file or folder' },
+  { name: 'code-review', args: '[path] [focus]', description: 'Review your uncommitted git changes, or a file or folder (words after it: what to focus on)' },
   { name: 'explain', args: '[path]', description: 'Explain the selected code, the active file, or a given file' },
   { name: 'fix', args: '[path]', description: 'Fix the errors and warnings VS Code reports for the active or given file' },
   { name: 'save', args: '[file name]', description: 'Save this chat to the chat folder' },

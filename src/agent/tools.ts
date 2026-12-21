@@ -202,7 +202,8 @@ export function toolsForMode(
   const defs = mode === 'plan' ? base.filter((t) => READ_ONLY_TOOLS.has(t.function.name)) : base;
   return options.compact ? compactToolDefinitions(defs) : defs;
 }
-const IGNORED_DIRS = new Set([
+/** Dependency, build and tool folders: not listed or searched. */
+export const IGNORED_DIRS = new Set([
   'node_modules', '.git', '.hg', '.svn', 'dist', 'out', 'build', '.next', '.nuxt', 'coverage',
   '__pycache__', '.venv', 'venv', 'env', 'target', '.gradle', '.idea', '.vscode-test', '.cache', 'bin', 'obj',
 ]);

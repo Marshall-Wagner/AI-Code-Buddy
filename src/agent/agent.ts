@@ -122,11 +122,12 @@ import {
   WrongPassphraseError,
 } from '../historyCrypto';
 import { execFile } from 'child_process';
+import { cleanPath, findByName, firstWord, FoundPath, resolveExisting, splitLeadingPath } from './commandPaths';
 import { codeReviewPrompt, explainPrompt, fixPrompt, parseSlashCommand, Problem, SLASH_COMMANDS, slashHelpText } from './slashCommands';
 import { resolveShell } from './shell';
 import { buildSystemPrompt } from './systemPrompt';
 import { parseTextToolCalls } from './textToolCalls';
-import { AGENT_TOOLS, ApprovalRequest, ApprovalResult, executeTool, READ_ONLY_TOOLS, summarizeToolArgs, toolsForMode, ToolOutcome } from './tools';
+import { AGENT_TOOLS, ApprovalRequest, ApprovalResult, executeTool, IGNORED_DIRS, READ_ONLY_TOOLS, summarizeToolArgs, toolsForMode, ToolOutcome } from './tools';
 
 /** Tool outputs that are shortened (with the full text kept retrievable) when long. */
 const OFFLOADABLE = new Set(['run_command', 'search_files', 'list_files', 'fetch_url']);
@@ -1880,18 +1881,45 @@ export class Agent implements vscode.Disposable {
     return Math.round(clamp((this.contextInfo.contextWindow * 0.4 * 3.5) / Math.max(1, this.calibration.ratio), 4000, 150_000));
   }
 
-  /** Resolves a path typed after a command; undefined if it does not exist. */
-  private async commandTarget(input: string): Promise<{ abs: string; rel: string; isFile: boolean } | undefined> {
+  /**
+   * The file or folder named after a command, and the words after it. Accepts a path relative to a workspace
+   * folder (spaces need no quotes), an absolute path, an @-mention, or a name that occurs once in the workspace
+   * ("src" for server/src). `matches` lists the places when a name occurs in several.
+   */
+  private async commandArgs(args: string): Promise<{ target?: { abs: string; rel: string; isFile: boolean }; rest: string; matches?: string[] }> {
+    const text = args.trim();
+    if (!text) return { rest: '' };
+    const roots = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
+    const withRel = (t: FoundPath) => ({ ...t, rel: this.relPath(t.abs) });
+    const lead = await splitLeadingPath(text, roots);
+    if (lead.target) return { target: withRel(lead.target), rest: lead.rest };
+    // Just a name: where is it in the workspace?
+    const word = firstWord(text);
+    const found = roots.length ? await findByName(roots, word, IGNORED_DIRS) : [];
+    if (found.length === 1) {
+      const t = await resolveExisting(found[0], []);
+      if (t) return { target: withRel(t), rest: text.slice(word.length).trim() };
+    }
+    return { rest: text, matches: found.length > 1 ? found.map((f) => this.relPath(f)) : undefined };
+  }
+
+  /** Error for a name that occurs in several places. */
+  private ambiguousPath(command: string, args: string, matches: string[]): Error {
+    const name = cleanPath(firstWord(args));
+    const list = matches.slice(0, 6).join(', ') + (matches.length > 6 ? ', …' : '');
+    const example = /\s/.test(matches[0]) ? `"${matches[0]}"` : matches[0];
+    return new Error(`"${name}" is in several places: ${list}. Type more of the path, for example /${command} ${example}.`);
+  }
+
+  /** "server, android, docs": the folders at the top of the workspace, for examples in messages. */
+  private async topFolders(): Promise<string[]> {
     const root = this.workspaceRoot();
-    const cleaned = input.trim().replace(/^["'`]+|["'`]+$/g, '');
-    if (!cleaned) return undefined;
-    const abs = path.isAbsolute(cleaned) ? cleaned : root ? path.resolve(root, cleaned) : undefined;
-    if (!abs) return undefined;
+    if (!root) return [];
     try {
-      const st = await fs.stat(abs);
-      return { abs, rel: this.relPath(abs), isFile: st.isFile() };
+      const entries = await fs.readdir(root, { withFileTypes: true });
+      return entries.filter((e) => e.isDirectory() && !e.name.startsWith('.') && !IGNORED_DIRS.has(e.name)).map((e) => e.name).slice(0, 8);
     } catch {
-      return undefined;
+      return [];
     }
   }
 
@@ -1912,15 +1940,32 @@ export class Agent implements vscode.Disposable {
   private async codeReviewPrompt(args: string, s: AgentSettings): Promise<string | undefined> {
     // Plan and Act mode can both read files.
     const agentMode = s.mode !== 'chat';
-    const target = args ? await this.commandTarget(args) : undefined;
+    // "/code-review server security": the folder, then what to pay attention to.
+    const { target, rest, matches } = await this.commandArgs(args);
+    if (matches) throw this.ambiguousPath('code-review', args, matches);
     if (target) {
-      if (agentMode) return codeReviewPrompt({ agentMode, target: target.rel });
+      const focus = rest || undefined;
+      if (agentMode) return codeReviewPrompt({ agentMode, target: target.rel, focus });
       if (!target.isFile) throw new Error('Reviewing a folder needs Plan or Act mode, so the model can read the files. Switch with /plan or /act.');
-      return codeReviewPrompt({ agentMode, target: target.rel, targetContent: await this.readClipped(target.abs) });
+      return codeReviewPrompt({ agentMode, target: target.rel, targetContent: await this.readClipped(target.abs), focus });
     }
     const root = this.workspaceRoot();
     if (!root) throw new Error('Open a folder first, or use /code-review <file>.');
-    const changes = await gitChanges(root, this.promptCharBudget());
+    let changes: Awaited<ReturnType<typeof gitChanges>>;
+    try {
+      changes = await gitChanges(root, this.promptCharBudget());
+    } catch (e) {
+      // Not a path, and no git either: say what was looked for, instead of only that git is missing.
+      if (args.trim() && /not a git repository/i.test(errorMessage(e))) {
+        const folders = await this.topFolders();
+        throw new Error(
+          `There is no file or folder "${cleanPath(args)}" in this workspace. Without one, /code-review reviews your uncommitted git changes, ` +
+            'but this workspace is not a git repository. Type the path of a file or folder, relative to the workspace folder' +
+            (folders.length ? ` (folders here: ${folders.join(', ')}).` : '.'),
+        );
+      }
+      throw e;
+    }
     if (!changes.diff && !changes.untracked.length) {
       this.addNotice('info', 'There are no uncommitted changes to review. Use /code-review <file or folder> to review existing code.');
       return undefined;
@@ -1936,7 +1981,8 @@ export class Agent implements vscode.Disposable {
 
   private async explainPromptFor(args: string): Promise<string> {
     if (args) {
-      const target = await this.commandTarget(args);
+      const { target, matches } = await this.commandArgs(args);
+      if (matches) throw this.ambiguousPath('explain', args, matches);
       if (!target) throw new Error(`Not found: ${args}`);
       if (!target.isFile) throw new Error('/explain needs a file, not a folder.');
       return explainPrompt({ file: target.rel, code: await this.readClipped(target.abs), language: languageFor(target.abs) });
@@ -1958,7 +2004,8 @@ export class Agent implements vscode.Disposable {
   private async fixPromptFor(args: string, s: AgentSettings): Promise<string | undefined> {
     let uri: vscode.Uri | undefined;
     if (args) {
-      const target = await this.commandTarget(args);
+      const { target, matches } = await this.commandArgs(args);
+      if (matches) throw this.ambiguousPath('fix', args, matches);
       if (!target?.isFile) throw new Error(`File not found: ${args}`);
       uri = vscode.Uri.file(target.abs);
     } else {

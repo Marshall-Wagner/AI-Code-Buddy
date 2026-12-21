@@ -2193,3 +2193,38 @@ test('loop guard: a model alternating two calls with the same results is told so
   assert.ok(posted.some((m) => m.type === 'item/update' && m.patch.text === 'Read it again as asked.'));
   agent.dispose();
 });
+
+test('/code-review in a folder that is not a git repository: nested names, words after the path, several matches, clear errors', async () => {
+  fs.mkdirSync(path.join(workdir, 'server', 'src', 'main'), { recursive: true });
+  fs.mkdirSync(path.join(workdir, 'android', 'src'), { recursive: true });
+  fs.mkdirSync(path.join(workdir, 'image server (secure)'), { recursive: true });
+  fs.writeFileSync(path.join(workdir, 'server', 'src', 'main', 'App.kt'), 'fun main() {}\n');
+  const { agent, posted } = await makeAgent();
+  const lastPrompt = () => chatRequests.at(-1).messages.at(-1).content as string;
+
+  // A folder name that sits deeper in the project.
+  script = [{ text: 'Reviewed.' }];
+  await agent.send('/code-review main');
+  assert.match(lastPrompt(), /Review the code in `server\/src\/main`/);
+  // A folder with spaces (no quotes needed), then what to look at.
+  script = [{ text: 'Reviewed.' }];
+  await agent.send('/code-review image server (secure) security');
+  assert.match(lastPrompt(), /Pay special attention to: security/);
+  assert.match(lastPrompt(), /Review the code in `image server \(secure\)`/);
+  // A name in several places: they are listed.
+  const requests = chatRequests.length;
+  await agent.send('/code-review src');
+  assert.ok(notices(posted).some((t) => /^"src" is in several places: (server\/src, android\/src|android\/src, server\/src)\. Type more of the path, for example \/code-review /.test(t)), notices(posted).join('\n'));
+  // Nothing by that name and no git: the message says what was looked for and which folders there are.
+  await agent.send('/code-review serverz');
+  assert.ok(
+    notices(posted).some((t) => /^There is no file or folder "serverz" in this workspace\. .*not a git repository.*\(folders here: .*server.*\)\.$/.test(t)),
+    notices(posted).join('\n'),
+  );
+  assert.equal(chatRequests.length, requests, 'nothing sent to the model for the errors');
+  // /explain finds a file by its name too.
+  script = [{ text: 'It is the entry point.' }];
+  await agent.send('/explain App.kt');
+  assert.match(lastPrompt(), /server\/src\/main\/App\.kt/);
+  agent.dispose();
+});
