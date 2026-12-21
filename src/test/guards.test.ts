@@ -98,7 +98,7 @@ test('loop guard: the same calls with the same results, round and round (A, B, A
   assert.equal(B(), undefined);
   const a2 = A()!;
   assert.deepEqual([a2.times, a2.since, a2.mistake, a2.pause], [2, 2, false, false]);
-  assert.match(a2.note, /^Note: you already made this exact run_command call \(2 tool calls ago\) and got the same result/);
+  assert.match(a2.note, /^Note: this is the same result as your identical run_command call \(2 tool calls ago\), which is still shown above/);
   assert.equal(B()!.times, 2);
   const a3 = A()!;
   assert.deepEqual([a3.times, a3.mistake, a3.pause], [3, true, false]);

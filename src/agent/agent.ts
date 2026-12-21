@@ -356,6 +356,9 @@ export class Agent implements vscode.Disposable {
   private readonly clients = new Map<string, ChatClient>();
   /** Running commands by tool card: the chat can stop one, or let the task continue while it runs. */
   private readonly commandControls = new Map<string, { stop: AbortController; keep: AbortController }>();
+  /** The loop guard of a turn that paused in a loop, and the one handed to the turn that Continue starts. */
+  private pausedLoopGuard?: LoopGuard;
+  private resumeLoopGuard?: LoopGuard;
   /** How long a command's output may stay open after its shell ended (shorter in tests). */
   private readonly commandExitGraceMs?: number;
 
@@ -1402,6 +1405,8 @@ export class Agent implements vscode.Disposable {
     this.itemIndex.clear();
     this.fullTexts.clear();
     this.pendingAppends.clear();
+    this.pausedLoopGuard = undefined;
+    this.resumeLoopGuard = undefined;
     this.sessionStarted = undefined;
     this.autoSavePath = undefined; // the next session is auto-saved to a new file
     this.autoSaveWarned = false;
@@ -1496,8 +1501,11 @@ export class Agent implements vscode.Disposable {
     let client = await this.client(profile);
     const fallback = mode === 'act' ? this.fallbackProfile() : undefined;
     const tracker = new MistakeTracker(this.profiles.modelSetup().fallbackAfter);
-    // Successful calls repeated with the same results (a loop the mistake tracker does not see).
-    const loops = new LoopGuard();
+    // Successful calls repeated with the same results (a loop the mistake tracker does not see). After a loop
+    // pause, Continue keeps the guard: one more repeat pauses again right away.
+    const loops = this.resumeLoopGuard ?? new LoopGuard();
+    this.resumeLoopGuard = undefined;
+    this.pausedLoopGuard = undefined;
     let compactionsSeen = this.compactions;
     let onFallback = false;
     const text = prompt || (images.length ? 'Look at the attached image(s).' : '');
@@ -1655,6 +1663,7 @@ export class Agent implements vscode.Disposable {
         loops.reset();
       }
       let loopPause: { name: string; times: number } | undefined;
+      const loopWarnings: string[] = [];
       for (const call of toolCalls) {
         if (signal.aborted || stop) {
           this.history.push({
@@ -1671,8 +1680,15 @@ export class Agent implements vscode.Disposable {
         // The same call with the same result as before: tell the model (and the user), and stop a loop.
         const loop = outcome.rejected ? undefined : loops.observe(call.function.name, call.function.arguments ?? '', comparableOutput(outcome.output));
         if (loop) {
-          outcome.output += `\n\n${loop.note}`;
+          // The model already has this output (still above): a copy only feeds the loop, so it gets the note instead.
+          outcome.output = `${outcome.output.split('\n', 1)[0]}\n[Same output as before, not repeated here.]\n\n${loop.note}`;
           if (toolItemId) this.appendToolNote(toolItemId, loop.note);
+          if (loop.mistake && !loop.pause) {
+            loopWarnings.push(
+              `You have now made the same ${call.function.name} call ${loop.times} times and got the same result each time. Repeating it will not change the result. ` +
+                'Do not call it again. Work with the results you already have, try a different approach, or explain to the user what you could not find.',
+            );
+          }
           this.log.appendLine(`[loop] ${model}: ${call.function.name} gave the same result ${loop.times} times within the last ${LOOP_WINDOW} tool calls`);
           if (loop.pause && !loopPause) loopPause = { name: call.function.name, times: loop.times };
         }
@@ -1691,6 +1707,8 @@ export class Agent implements vscode.Disposable {
           if (kind) this.log.appendLine(`[mistakes] ${model}: ${kind}`);
         }
       }
+      // Small models heed a separate message more than a note inside a tool result.
+      if (loopWarnings.length && !loopPause) this.pushUserMessage(`[Automatic check, not a message from the user] ${loopWarnings.join(' ')}`);
       this.shortenOldToolItems();
       this.persist();
       this.postUsage();
@@ -1720,12 +1738,15 @@ export class Agent implements vscode.Disposable {
       }
       // A loop stops the task even when the step limit is off.
       if (loopPause) {
+        this.pausedLoopGuard = loops;
         this.addItem<UiNotice>({
           type: 'notice',
           level: 'warning',
           text:
             `Paused: the agent seems to be going round in circles. It made the same ${loopPause.name} call ${loopPause.times} times ` +
-            `and got the same result each time. Tell it what to do differently, or let it continue.`,
+            'and got the same result each time. The best way on is usually a message telling it what to do differently, ' +
+            "or giving it what it keeps looking for. Continue lets it try again, but it pauses at the next repeat." +
+            (mode === 'act' && !fallback ? ' A fallback model (⚙ → Models and setup) would take over in this situation.' : ''),
           action: { id: 'continueLoop', label: 'Continue' },
         });
         break;
@@ -2008,6 +2029,7 @@ export class Agent implements vscode.Disposable {
     if (action === 'continueLoop') {
       if (this.working) return;
       this.updateItem(itemId, { action: undefined });
+      this.resumeLoopGuard = this.pausedLoopGuard;
       await this.startTurn(
         '▶ Continue',
         '[The user let you continue.] You were repeating the same tool calls and getting the same results. Do not repeat them: use the results you already have, try a different approach, or explain what is blocking you.',
@@ -2590,10 +2612,18 @@ export class Agent implements vscode.Disposable {
 
     // Tier 1: free pruning (plus observation masking for small context windows).
     const small = this.smallContext(s, ctx);
+    const protectFrom = findCompactionBoundary(this.history, keepTokens, estimate);
     const pruned = pruneHistory(this.history, {
-      protectFrom: findCompactionBoundary(this.history, keepTokens, estimate),
+      protectFrom,
+      // Recent results stay visible (hiding them made the model re-run commands to find out what it had found);
+      // a manual /compact hides all but the last three.
       mask: small
-        ? { keepRecent: 3, minChars: 400, store: (tool, content) => this.outputs.add(`${tool} (hidden during compaction)`, content) }
+        ? {
+            keepRecent: 3,
+            minChars: 400,
+            protectFrom: force ? undefined : protectFrom,
+            store: (tool, content) => this.outputs.add(`${tool} (hidden during compaction)`, content),
+          }
         : undefined,
     });
     const pruneParts: string[] = [];

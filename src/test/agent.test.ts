@@ -1682,6 +1682,8 @@ test('small context: masking, a summary with the pinned plan and session notes f
 
 test('session notes file: reminder, carried into the next task, reloaded after compaction; outside edits need approval', async () => {
   fs.writeFileSync(path.join(workdir, 'same.txt'), 'S'.repeat(3000));
+  let version = 0;
+  beforeReply = () => fs.writeFileSync(path.join(workdir, 'same.txt'), `${'S'.repeat(3000)}\nversion ${++version}`); // not a loop
   mock.settings['aiCodeBuddy.compaction.threshold'] = 0.5;
   const { agent, posted } = await makeAgent(10000);
   const reads = () => [1, 2, 3, 4, 5].map(() => ({ tools: [{ name: 'read_file', args: { path: 'same.txt' } }] }));
@@ -1834,10 +1836,17 @@ test('observation masking keeps the most recent outputs and stores the rest', ()
   const out = pruneHistory(history, { protectFrom: 9, mask: { keepRecent: 2, minChars: 400, store: (_n, c) => stored.push(c) } });
   assert.equal(out.maskedOutputs, 2);
   assert.match(out.history[2].content, /^a\.ts \(50 lines\)\n\[Older output hidden to save context: read the file again/);
-  assert.match(out.history[4].content, /^Exit code: 1\n\[Older output hidden to save context: use read_output with id 1/);
+  // A command keeps a preview: its first lines say what it found ("Exit code: 1" alone does not).
+  assert.match(out.history[4].content, /^Exit code: 1\nlog\nlog\nlog\n…\n\[Older output hidden to save context: use read_output with id 1/);
   assert.equal(stored[0], history[4].content, 'the full command output is stored');
   assert.equal(out.history[6].content, history[6].content);
   assert.equal(out.history[8].content, history[8].content);
+
+  // Automatic compaction: results in the recent part of the conversation stay visible as well.
+  const recent = pruneHistory(history, { protectFrom: 3, mask: { keepRecent: 1, minChars: 400, protectFrom: 3 } });
+  assert.equal(recent.maskedOutputs, 1, 'only the read before the recent part');
+  assert.match(recent.history[2].content, /Older output hidden/);
+  for (const i of [4, 6, 8]) assert.equal(recent.history[i].content, history[i].content);
 });
 
 test('setup: onboarding flag, model lists and validation', async () => {
@@ -2153,17 +2162,34 @@ test('loop guard: a model alternating two calls with the same results is told so
   const results = (agent as any).history.filter((m: any) => m.role === 'tool').map((m: any) => String(m.content));
   assert.equal(results.length, 7);
   assert.doesNotMatch(results[1], /Note:/);
-  assert.match(results[2], /Note: you already made this exact read_file call \(2 tool calls ago\) and got the same result/);
+  // The repeated output itself is not copied into the context again (the model has it): only the note.
+  assert.match(results[2], /^a\.txt[^\n]*\n\[Same output as before, not repeated here\.\]\n\nNote: this is the same result as your identical read_file call \(2 tool calls ago\)/);
+  assert.doesNotMatch(results[2], /hello/);
   assert.match(results[4], /Warning: this is the 3rd time you made this exact read_file call/);
+  // The 3rd time, a separate message too (small models heed it more than a note in a tool result).
+  const sixth = chatRequests[5].messages.at(-1);
+  assert.equal(sixth.role, 'user');
+  assert.match(sixth.content, /^\[Automatic check, not a message from the user\] You have now made the same read_file call 3 times/);
   const pause = posted.filter((m) => m.type === 'item/add' && m.item.type === 'notice').map((m) => m.item).find((n: any) => n.action?.id === 'continueLoop');
   assert.ok(pause, 'paused with a Continue button');
   assert.match(pause.text, /going round in circles\. It made the same read_file call 4 times/);
-  // The chat shows the note under the tool card as well.
-  assert.ok(posted.some((m) => m.type === 'item/update' && typeof m.patch.output === 'string' && /Note: you already made this exact/.test(m.patch.output)));
+  assert.match(pause.text, /A fallback model .* would take over/, 'no fallback model is set up in this test');
+  // The chat shows the full output and the note under the tool card.
+  assert.ok(posted.some((m) => m.type === 'item/update' && typeof m.patch.output === 'string' && /hello[\s\S]*Note: this is the same result/.test(m.patch.output)));
 
-  // Continue: a new turn that tells the model what went wrong.
-  script = [{ text: 'I will try a different approach.' }];
+  // Continue: a new turn that tells the model what went wrong; one more repeat pauses again right away.
+  const before = chatRequests.length;
+  script = [A, { text: 'never reached' }];
   await agent.noticeAction(pause.id, 'continueLoop');
-  assert.match(chatRequests.at(-1).messages.at(-1).content, /You were repeating the same tool calls/);
+  assert.match(chatRequests[before].messages.at(-1).content, /You were repeating the same tool calls/);
+  assert.equal(chatRequests.length, before + 1, 'paused after the first repeat');
+  const pauses = posted.filter((m) => m.type === 'item/add' && m.item.type === 'notice' && m.item.action?.id === 'continueLoop');
+  assert.match(pauses.at(-1).item.text, /made the same read_file call 5 times/);
+  assert.equal(notices(posted).filter((t) => t.startsWith('Paused: the agent seems to be going round in circles')).length, 2);
+
+  // A message of the user's own starts fresh: the same call is allowed again.
+  script = [A, { text: 'Read it again as asked.' }];
+  await agent.send('Read a.txt once more, it may have changed');
+  assert.ok(posted.some((m) => m.type === 'item/update' && m.patch.text === 'Read it again as asked.'));
   agent.dispose();
 });

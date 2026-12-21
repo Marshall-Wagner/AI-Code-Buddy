@@ -68,7 +68,7 @@ export class LoopGuard {
       mistake: false,
       pause: false,
       note:
-        `Note: you already made this exact ${name} call (${ago}) and got the same result, which is still above. ` +
+        `Note: this is the same result as your identical ${name} call (${ago}), which is still shown above. ` +
         'Running it again will not tell you anything new: use that result, try something different, or tell the user what is blocking you.',
     };
   }

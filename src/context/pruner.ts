@@ -26,6 +26,11 @@ export interface PruneOptions {
   mask?: {
     keepRecent: number;
     minChars: number;
+    /**
+     * Results at or after this index stay visible too: the recent work the model is in the middle of. Without
+     * it (manual /compact) only the last `keepRecent` results stay.
+     */
+    protectFrom?: number;
     store?: (toolName: string, content: string) => number | undefined;
   };
 }
@@ -135,17 +140,19 @@ export function pruneHistory(history: ChatMessage[], opts: PruneOptions): PruneR
     });
   }
 
-  // Observation masking: hide all but the most recent tool results (they can be re-read / re-fetched).
+  // Observation masking: hide older tool results (they can be re-read / re-fetched), never the recent work.
   let maskedOutputs = 0;
   if (opts.mask) {
     const toolIdx = out.map((m, i) => (m.role === 'tool' ? i : -1)).filter((i) => i >= 0);
-    const maskable = toolIdx.slice(0, Math.max(0, toolIdx.length - opts.mask.keepRecent));
+    const recentFrom = opts.mask.protectFrom ?? Infinity;
+    const maskable = toolIdx.slice(0, Math.max(0, toolIdx.length - opts.mask.keepRecent)).filter((i) => i < recentFrom);
     for (const i of maskable) {
       const m = out[i];
       if (m.role !== 'tool' || m.content.length < opts.mask.minChars) continue;
       if (m.content.includes(MASK_MARK) || m.content.includes(SUPERSEDED_NOTE)) continue;
       const name = calls.get(m.tool_call_id)?.call.function.name ?? 'tool';
-      const header = m.content.split('\n', 1)[0].slice(0, 200);
+      // A file is read again anyway; other results keep a preview, so the model still knows what it found.
+      const header = name === 'read_file' ? m.content.split('\n', 1)[0].slice(0, 200) : preview(m.content);
       let how: string;
       if (name === 'read_file') how = 'read the file again if you need it';
       else {
@@ -169,6 +176,12 @@ export function pruneHistory(history: ChatMessage[], opts: PruneOptions): PruneR
 
   const changed = supersededReads + supersededWrites + trimmedOutputs + droppedImages + maskedOutputs > 0;
   return { history: changed ? out : history, supersededReads, supersededWrites, trimmedOutputs, droppedImages, maskedOutputs, changed };
+}
+
+/** The first lines of a hidden output ("Exit code: 0" alone says nothing about what was found). */
+function preview(content: string): string {
+  const lines = content.split('\n').slice(0, 4).join('\n');
+  return `${lines.length > 240 ? lines.slice(0, 240) : lines}\n…`;
 }
 
 function parseArgs(raw: string): Record<string, unknown> | undefined {

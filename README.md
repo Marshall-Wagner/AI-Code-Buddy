@@ -16,9 +16,9 @@ What it does:
 
 ## Install
 
-Download ai-code-buddy-1.1.1.vsix from the Releases page and install it:
+Download ai-code-buddy-1.1.2.vsix from the Releases page and install it:
 
-    codium --install-extension ai-code-buddy-1.1.1.vsix   # or: code --install-extension ...
+    codium --install-extension ai-code-buddy-1.1.2.vsix   # or: code --install-extension ...
 
 Then reload every open window with Developer: Reload Window.
 
@@ -152,7 +152,7 @@ With a 32K window, file contents and command output fill most of the space. Thes
 
 - Long command, search and listing output is replaced by a short excerpt with line numbers: the first and last lines, plus any line that looks like an error. The full output is kept aside, and the model can read parts of it with read_output. The chat still shows all of it.
 - Reading a large file returns an outline of its functions and classes with line numbers, and the model then reads only the parts it needs. find_symbol finds definitions through VS Code's symbol search.
-- When compacting, all but the three most recent tool results are replaced by a one-line note. A 2025 JetBrains study of coding agents found this about as effective as summaries, at a lower cost.
+- When compacting, older tool results are replaced by a short note: the first lines of the result and how to see it again. Results from the recent part of the conversation, and always the three most recent, stay as they are, so the model doesn't lose track of what it just found. A manual /compact hides everything but the three most recent. A 2025 JetBrains study of coding agents found this about as effective as summaries, at a lower cost.
 - Messages removed by a summary are archived, and the model can search them with recall.
 - The plan from Plan mode is kept word for word through every compaction.
 - Tool output and tool descriptions are kept shorter.
@@ -226,7 +226,9 @@ The Auto-approve bar above the input box shows what runs without asking. Click i
 
 When the agent pauses at that limit, the notice has two buttons: Continue keeps going, and Never pause turns the limit off and keeps going.
 
-The agent also pauses when it goes round in circles, even with Never pause ticked: when the same tool call gives the same result four times within its last 30 tool calls, for example two commands it keeps alternating between. Before that, the second time, the model is told it already has that result, and the third time it gets a warning that also counts as a mistake for the fallback model. Running something again that now gives a different result, such as the tests after an edit, isn't a repeat. After compaction, or after you send a message, the count starts over, since a repeat can be needed then. Continue lets the agent carry on and tells it that it was repeating itself.
+The agent also pauses when it goes round in circles, even with Never pause ticked: when the same tool call gives the same result four times within its last 30 tool calls, for example two commands it keeps alternating between. Before that, the second time, the model is told it already has that result, and the output isn't copied into the conversation again. The third time it gets a warning, also as a separate message, and that counts as a mistake for the fallback model, which takes over at this point if you've set one up. Running something again that now gives a different result, such as the tests after an edit, isn't a repeat. After compaction, or after you send a message, the count starts over, since a repeat can be needed then.
+
+When it pauses, the best way on is usually a message that tells the agent what to do differently, or that gives it what it keeps looking for. Continue lets it try again and tells it that it was repeating itself, but if it repeats the same call once more, it pauses again right away.
 
 The Git push / GitHub setting covers git push and GitHub CLI commands that change something, such as gh pr create, gh release create, gh repo delete, gh issue comment, gh workflow run, and gh api calls that write. Commands are parsed, so a push is caught inside a longer command line (git commit -m x && git push), behind wrappers such as sudo or timeout, through cmd /c, pwsh -Command or bash -c, and when git is called by its full path. Text inside quoted arguments, as in git commit -m "fix git push", isn't mistaken for a command. With Block, the command isn't run and the model is told to leave publishing to you.
 
