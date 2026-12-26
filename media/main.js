@@ -184,6 +184,9 @@
     obEncrypt: $('obEncrypt'),
     obEncryptRow: $('obEncryptRow'),
     // Queue
+    procBox: $('procBox'),
+    procTitle: $('procTitle'),
+    procList: $('procList'),
     queueBox: $('queueBox'),
     queueTitle: $('queueTitle'),
     queueResume: $('queueResume'),
@@ -674,9 +677,12 @@
     node.classList.toggle('streaming', !!item.streaming);
   }
 
-  /** The command of a run_command card, as plain text ('' for other tools). @param {any} item */
+  /** Tools that run a command: their cards show it as plain text, its live output, and Stop / Continue buttons. */
+  const COMMAND_TOOLS = new Set(['run_command', 'start_process']);
+
+  /** The command of a run_command or start_process card, as plain text ('' for other tools). @param {any} item */
   function commandOf(item) {
-    if (!item || item.name !== 'run_command') return '';
+    if (!item || !COMMAND_TOOLS.has(item.name)) return '';
     try {
       const args = JSON.parse(item.args || '{}');
       return typeof args.command === 'string' ? args.command : '';
@@ -697,7 +703,7 @@
   /** @param {any} item @param {HTMLElement} node */
   function showRunButtons(item, node) {
     const row = /** @type {HTMLElement} */ (node.querySelector('.tool-run'));
-    if (item.name !== 'run_command' || item.status !== 'running') {
+    if (!COMMAND_TOOLS.has(item.name) || item.status !== 'running') {
       row.hidden = true;
       return;
     }
@@ -800,7 +806,7 @@
     /** @type {HTMLElement} */ (node.querySelector('.tool-full')).hidden = !item.shortened;
     showRunButtons(item, node);
     // Show live command output while it runs.
-    if (item.name === 'run_command' && item.status === 'running' && item.output) {
+    if (COMMAND_TOOLS.has(item.name) && item.status === 'running' && item.output) {
       /** @type {HTMLDetailsElement} */ (node.querySelector('.tool-details')).open = true;
       output.scrollTop = output.scrollHeight;
     }
@@ -911,6 +917,7 @@
     ui.sendBtn.title = state.busy ? 'Queue this message: the agent gets it after its current step' : 'Send (Enter)';
     ui.stopBtn.hidden = !state.busy;
     ui.compactBtn.disabled = state.busy;
+    renderProcesses();
     renderQueued();
 
     // Settings form
@@ -2863,6 +2870,46 @@
   });
 
   // ---------- Queued messages ----------
+
+  /** Programs the agent started with start_process that still run: each with Output and Stop. */
+  function renderProcesses() {
+    const list = (state && state.processes) || [];
+    ui.procBox.hidden = !list.length;
+    ui.procList.innerHTML = '';
+    if (!list.length) return;
+    ui.procTitle.textContent = list.length === 1 ? 'Running in the background' : `${list.length} running in the background`;
+    for (const p of list) {
+      const row = document.createElement('div');
+      row.className = 'queued proc';
+      row.setAttribute('role', 'listitem');
+      const text = document.createElement('span');
+      text.className = 'proc-text';
+      const name = document.createElement('span');
+      name.className = 'proc-name';
+      name.textContent = p.name;
+      const detail = document.createElement('span');
+      detail.className = 'proc-detail';
+      detail.textContent = p.urls && p.urls.length ? p.urls[0] : p.command;
+      text.append(name, detail);
+      text.title = `${p.command}${p.pid ? ` (process ${p.pid})` : ''}${p.urls && p.urls.length ? '\n' + p.urls.join('\n') : ''}`;
+      const output = document.createElement('button');
+      output.className = 'link-btn';
+      output.textContent = 'Output';
+      output.title = 'Open its output in an editor tab';
+      output.addEventListener('click', () => post({ type: 'showProcessOutput', name: p.name }));
+      const stop = document.createElement('button');
+      stop.className = 'link-btn';
+      stop.textContent = 'Stop';
+      stop.title = 'Stop it and the programs it started. The agent is told.';
+      stop.addEventListener('click', () => {
+        stop.disabled = true;
+        stop.textContent = 'Stopping…';
+        post({ type: 'stopProcess', name: p.name });
+      });
+      row.append(text, output, stop);
+      ui.procList.append(row);
+    }
+  }
 
   function renderQueued() {
     const queue = (state && state.queue) || [];

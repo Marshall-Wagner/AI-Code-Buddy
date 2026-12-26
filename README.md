@@ -16,9 +16,9 @@ What it does:
 
 ## Install
 
-Download ai-code-buddy-1.2.0.vsix from the Releases page and install it:
+Download ai-code-buddy-1.3.0.vsix from the Releases page and install it:
 
-    codium --install-extension ai-code-buddy-1.2.0.vsix   # or: code --install-extension ...
+    codium --install-extension ai-code-buddy-1.3.0.vsix   # or: code --install-extension ...
 
 Then reload every open window with Developer: Reload Window.
 
@@ -199,7 +199,8 @@ Settings a cloned repository could misuse, such as auto-approve, the command she
 | read_output, recall, update_task_notes | Shortened output, the compaction archive and session notes | Not needed |
 | write_file, replace_in_file | Create, overwrite or edit files | Asks, and shows a diff in the editor |
 | run_command | Run a shell command (on Windows: PowerShell 7, then Windows PowerShell, then cmd) | Asks |
-| fetch_url | Download a web page as text, or another text file, up to 5 MB | Asks |
+| start_process, read_process, stop_process | Start a program that keeps running, such as a dev server, follow its output, and stop it | Starting asks like a command; the others don't ask |
+| fetch_url | Download a web page as text, or another text file, up to 5 MB | Asks, except pages of programs the agent started |
 
 Rejecting an action stops the agent. If you add feedback when you reject, the model gets it and carries on. Tool calls that a model writes out as plain text instead of a proper tool call are picked up as well.
 
@@ -213,6 +214,16 @@ A command is stopped after 120 seconds (the aiCodeBuddy.commandTimeoutSeconds se
 Either way, queued messages go out after that step as usual.
 
 Sometimes the shell finishes but a program it started keeps running and holds the output open, such as a server started with & in bash, or a Java server piped into Select-Object -First 5 in PowerShell. The step then ends two seconds after the shell does. The program is left running, and the agent is told its name, its process ID and how to stop it. Programs left running are stopped when VS Code closes, the way the terminal stops its programs when it closes.
+
+### Programs that keep running
+
+For a dev server, a file watcher or an app it wants to try, the agent uses start_process instead of run_command. The program runs in the background under a name, such as web, and the step waits until it's ready: until a given text appears in its output, such as "Local:", until a given port accepts connections, or, with neither, until it prints an address on your computer. The wait ends after 60 seconds (10 without a text or a port) or when the program ends, and the agent gets the first output either way. Starting a program asks like any other command and follows the Execute commands setting. While it starts, its card has the Stop command and Continue while running buttons.
+
+read_process shows what a program printed since the agent last looked, and can first wait for a text, such as "compiled" after a change. stop_process stops a program and everything it started. At most five run at once.
+
+The agent can open the pages of a program it started with fetch_url without asking, although addresses on your computer otherwise always ask. This only covers ports that program really listens on, checked against the system's list of open ports, and it doesn't apply in an untrusted folder. Other addresses on your computer still ask.
+
+While programs run, a bar above the input box lists them with their addresses. Output opens what a program printed in an editor tab, and Stop stops it. The agent is told with its next step when you stop a program or when one crashes. Programs keep running when you start a new task, and the agent is told about them then. They stop when VS Code closes.
 
 ### Auto-approve
 
@@ -237,7 +248,7 @@ The Git push / GitHub setting covers git push and GitHub CLI commands that chang
 
 Auto-approve only applies to a plain git push or gh command with nothing else on the line: no other commands, no VAR= prefix or wrapper, no git options that run other programs, and no $(...) or similar substitutions. Anything else falls back to the Execute commands setting. When cmd.exe is the command shell, pushes are never auto-approved, because cmd would run a git.bat from the current folder instead of git. A push inside a script the agent runs, such as ./deploy.sh, can't be detected.
 
-Some things always ask, regardless of these settings: files outside the workspace, commands that change the Windows PATH, web addresses on your computer or local network, and anything in an untrusted folder. For web addresses, the name is checked before you're asked, and what it resolves to is only looked up after you approve, since a lookup already sends the name out. If a page redirects into your network, you're asked again.
+Some things always ask, regardless of these settings: files outside the workspace, commands that change the Windows PATH, web addresses on your computer or local network (except the pages of programs the agent started), and anything in an untrusted folder. For web addresses, the name is checked before you're asked, and what it resolves to is only looked up after you approve, since a lookup already sends the name out. If a page redirects into your network, you're asked again.
 
 ## Chat history
 

@@ -211,6 +211,8 @@ export interface StateView {
   queue: Array<{ id: string; text: string; images: number; quoted?: boolean }>;
   /** The queue waits after Stop or an error until the user resumes it. */
   queuePaused: boolean;
+  /** Programs the agent started with start_process that are still running. */
+  processes: Array<{ name: string; command: string; pid?: number; urls: string[] }>;
   /** Chat history encryption: on, locked in this window, key remembered on this computer. */
   historyLock: { enabled: boolean; locked: boolean; remembered: boolean };
   usage: UsageView;
@@ -324,6 +326,9 @@ export type FromWebview =
   | { type: 'showFullOutput'; id: string }
   /** A running command: stop it (the task goes on) or continue while it keeps running. */
   | { type: 'commandControl'; id: string; action: 'stop' | 'keep' }
+  /** A background process (start_process): stop it, or open its output in an editor tab. */
+  | { type: 'stopProcess'; name: string }
+  | { type: 'showProcessOutput'; name: string }
   | { type: 'getPrice'; profileId: string; model: string }
   /** price undefined: remove the typed-in price (the provider's price, or none, applies again). */
   | { type: 'setPrice'; profileId: string; model: string; price?: ModelPrice }

@@ -1408,6 +1408,34 @@ pre.cmdline {
   padding: 0 4px;
 }
 
+/* Programs the agent started with start_process */
+.queue.procs {
+  border-style: solid;
+  border-left: 3px solid var(--vscode-testing-iconPassed, #3fb950);
+}
+
+.proc-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.proc-name {
+  font-weight: 600;
+}
+
+.proc-detail {
+  margin-left: 6px;
+  opacity: 0.75;
+}
+
+.proc .link-btn {
+  flex: none;
+  font-size: 11px;
+}
+
 /* ---------- system prompt ---------- */
 
 .field textarea {

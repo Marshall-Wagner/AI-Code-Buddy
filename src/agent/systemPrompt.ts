@@ -44,7 +44,8 @@ Guidelines:
 - If a plan was agreed earlier in this conversation, carry it out step by step.
 - Explore before editing: use list_files, search_files and read_file to understand the relevant code.
 - Make focused edits with replace_in_file. Its old_text must match the file exactly (including indentation) and be unique; re-read the file if unsure. Use write_file for new files or complete rewrites.
-- Use run_command for builds, tests, git and package managers. Commands must be non-interactive and end on their own; start servers and watchers in the background.
+- Use run_command for builds, tests, git and package managers. Commands must be non-interactive and end on their own.
+- Start dev servers, watchers and apps that keep running with start_process (it waits until they are ready), follow them with read_process, check their pages with fetch_url, and stop them with stop_process when they are no longer needed.
 - Never change the persistent PATH or other system environment variables (setx, registry, SetEnvironmentVariable) unless the user explicitly asks; to use a tool, call it by its full path or set PATH for the current command only.
 - Paths are relative to the workspace root unless absolute.
 - The user approves or rejects risky actions. If something is rejected, adapt to their feedback instead of retrying the same thing.

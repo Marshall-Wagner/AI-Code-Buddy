@@ -106,6 +106,7 @@ import {
 } from '../pricing';
 import { MistakeTracker } from './mistakes';
 import { LoopGuard, LOOP_WINDOW } from './loopGuard';
+import { ProcessManager } from './backgroundProcesses';
 import { EMPTY_CONTEXT, loadProjectContext, ProjectContext, readSkill } from './projectContext';
 import { analyzePathChange, describePathChange, PathGuardIO, pathModifyingCommand, PathSnapshot, windowsPathIO } from './pathGuard';
 import { analyzeRemoteChange } from './gitGuard';
@@ -131,7 +132,7 @@ import { parseTextToolCalls } from './textToolCalls';
 import { AGENT_TOOLS, ApprovalRequest, ApprovalResult, executeTool, IGNORED_DIRS, READ_ONLY_TOOLS, summarizeToolArgs, toolsForMode, ToolOutcome } from './tools';
 
 /** Tool outputs that are shortened (with the full text kept retrievable) when long. */
-const OFFLOADABLE = new Set(['run_command', 'search_files', 'list_files', 'fetch_url']);
+const OFFLOADABLE = new Set(['run_command', 'search_files', 'list_files', 'fetch_url', 'start_process', 'read_process']);
 
 const NOTES_HEADER =
   '<!-- AI Code Buddy session notes. The agent re-reads this file after every context compaction and at the start of a new task. You can edit it (the agent asks you to approve edits made outside it). -->';
@@ -386,6 +387,8 @@ export class Agent implements vscode.Disposable {
   private resumeLoopGuard?: LoopGuard;
   /** How long a command's output may stay open after its shell ended (shorter in tests). */
   private readonly commandExitGraceMs?: number;
+  /** Programs started with start_process; they keep running across tasks until stopped or the window closes. */
+  private readonly processes = new ProcessManager(() => void this.postState());
 
   private poster: (msg: ToWebview) => void = () => undefined;
   private isViewVisible: () => boolean = () => false;
@@ -695,6 +698,32 @@ export class Agent implements vscode.Disposable {
     this.cancel();
     this.cancelModelRetry();
     if (this.flushTimer) clearTimeout(this.flushTimer);
+    void this.processes.stopAll();
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Background processes (start_process)
+
+  /** The chat's Stop button on a running process. The model hears about it with its next step. */
+  async stopProcess(name: string): Promise<void> {
+    try {
+      await this.processes.stop(name, 'user');
+    } catch (e) {
+      this.log.appendLine(`[process] ${errorMessage(e)}`);
+    }
+  }
+
+  /** The chat's Output button: the output kept of a process, in an editor tab. */
+  async showProcessOutput(name: string): Promise<void> {
+    const out = this.processes.outputOf(name);
+    if (!out) return;
+    const doc = await vscode.workspace.openTextDocument({ content: `${out.name}: ${out.command}\n\n${out.text}`, language: 'log' });
+    await vscode.window.showTextDocument(doc, { preview: true });
+  }
+
+  /** Stops every background process (the window closes; tests). */
+  stopAllProcesses(): Promise<void> {
+    return this.processes.stopAll();
   }
 
   // ------------------------------------------------------------------------------------------
@@ -740,6 +769,7 @@ export class Agent implements vscode.Disposable {
       busy: this.working,
       queue: this.queue.map((q) => ({ id: q.id, text: q.text, images: q.images.length, ...(q.quote ? { quoted: true } : {}) })),
       queuePaused: this.queuePaused,
+      processes: this.processes.running().map((p) => ({ name: p.name, command: p.command, pid: p.pid, urls: p.urls })),
       historyLock: { enabled: this.encryptionOn, locked: this.historyLocked, remembered: this.keyRemembered },
       usage: this.usageView(),
       commands: SLASH_COMMANDS,
@@ -1583,6 +1613,11 @@ export class Agent implements vscode.Disposable {
         this.addNotice('info', `Loaded the session notes from ${this.notesLabel()} (from earlier work). Type /notes to view or edit them.`);
       }
     }
+    // Background processes: those that ended since the model last heard, and (in a new task) those still running.
+    if (mode !== 'chat') {
+      const processNotes = [...this.processes.takeEndNotes(), ...(!this.history.length ? [this.processes.runningNote()] : [])].filter(Boolean);
+      if (processNotes.length) modelText = `${processNotes.join('\n')}\n\n${modelText}`;
+    }
     this.pushUserMessage(modelText, images.map((i) => ({ name: i.name, dataUrl: i.dataUrl })));
     this.addItem<UiUser>({
       type: 'user',
@@ -2258,7 +2293,7 @@ export class Agent implements vscode.Disposable {
 
     // Windows PATH guard: commands that change the persistent PATH always need approval, and the
     // user/system PATH is compared before and after the command.
-    const command = name === 'run_command' && typeof args.command === 'string' ? args.command : undefined;
+    const command = (name === 'run_command' || name === 'start_process') && typeof args.command === 'string' ? args.command : undefined;
     const guardPath = command !== undefined && !!this.pathIO && settings.pathGuard !== 'off';
     const pathWarning = guardPath ? pathModifyingCommand(command!) : undefined;
     // git push and GitHub changes follow their own auto-approve choice (ask / auto-approve / block).
@@ -2295,8 +2330,8 @@ export class Agent implements vscode.Disposable {
         : undefined;
     const problemsBefore = editTarget ? errorDiagnostics(editTarget) : [];
 
-    // The chat's "Stop command" and "Continue while running" buttons.
-    const control = name === 'run_command' ? { stop: new AbortController(), keep: new AbortController() } : undefined;
+    // The chat's "Stop command" and "Continue while running" buttons (for start_process: while it starts).
+    const control = name === 'run_command' || name === 'start_process' ? { stop: new AbortController(), keep: new AbortController() } : undefined;
     if (control) this.commandControls.set(item.id, control);
     try {
       const small = this.smallContext(settings);
@@ -2317,6 +2352,7 @@ export class Agent implements vscode.Disposable {
         stopCommand: control?.stop.signal,
         keepRunning: control?.keep.signal,
         exitGraceMs: this.commandExitGraceMs,
+        processes: this.processes,
       });
       // The chat shows everything; the model gets a short excerpt and an id to fetch the rest.
       const forUi = outcome.fullOutput ?? outcome.output;
@@ -2325,8 +2361,9 @@ export class Agent implements vscode.Disposable {
         const limit = small ? Math.min(2400, maxOutputChars) : Math.floor(maxOutputChars * 0.8);
         if (full.length > limit) outcome.output = this.offload(name, args, full, small ? 1800 : Math.floor(maxOutputChars * 0.6));
       }
-      // Notes for the model (and the chat) about side effects of the call.
-      const notes: string[] = outcome.note ? [outcome.note] : [];
+      // Notes for the model (and the chat) about side effects of the call, and background processes that
+      // ended meanwhile (a crash, or the user's Stop).
+      const notes: string[] = [...(outcome.note ? [outcome.note] : []), ...this.processes.takeEndNotes()];
       if (pathBefore && !outcome.rejected) {
         const note = await this.checkPathAfterCommand(pathBefore, settings);
         if (note) {
@@ -2385,7 +2422,9 @@ export class Agent implements vscode.Disposable {
       body = nl >= 0 ? full.slice(nl + 1) : '';
     }
     const id = this.outputs.add(`${name} ${summarizeToolArgs(name, args)}${status ? `, ${status}` : ''}`.trim(), body);
-    const { excerpt, totalLines } = excerptOutput(body, excerptChars, name === 'run_command' ? 'errors' : 'head');
+    // Program output: the first lines (the status), the last ones and error-like lines in between.
+    const programOutput = name === 'run_command' || name === 'start_process' || name === 'read_process';
+    const { excerpt, totalLines } = excerptOutput(body, excerptChars, programOutput ? 'errors' : 'head');
     return `${status ? `${status}\n` : ''}${excerpt}\n[Long output shortened: ${totalLines} lines saved as output #${id}. Use read_output with id ${id} (start_line/end_line or regex) to see more.]`;
   }
 

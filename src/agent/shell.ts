@@ -11,6 +11,9 @@ export interface ShellInfo {
   hint: string;
 }
 
+/** Set for every command the agent runs: no prompts for git credentials, no pagers, no colors. */
+export const COMMAND_ENV: Record<string, string> = { GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', PAGER: 'cat', NO_COLOR: '1' };
+
 let cachedWindowsDefault: string | undefined;
 
 function findOnPath(exe: string): string | undefined {

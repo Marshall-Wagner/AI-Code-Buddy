@@ -41,7 +41,7 @@ let modelExtra: Record<string, unknown> = {};
 /** Extra fields of every usage report (e.g. a reported cost). */
 let usageExtra: Record<string, unknown> = {};
 /** Runs before each scripted reply (e.g. to change a file between two reads of it). */
-let beforeReply: (() => void) | undefined;
+let beforeReply: (() => void | Promise<void>) | undefined;
 /** LM Studio's own model list (GET /api/v1/models); undefined answers 404 like other servers. */
 let lmNative: unknown;
 
@@ -53,7 +53,7 @@ before(async () => {
   server = http.createServer((req, res) => {
     let raw = '';
     req.on('data', (c) => (raw += c));
-    req.on('end', () => {
+    req.on('end', async () => {
       const send = (status: number, body: unknown, type = 'application/json') => {
         res.writeHead(status, { 'Content-Type': type });
         res.end(typeof body === 'string' ? body : JSON.stringify(body));
@@ -78,7 +78,7 @@ before(async () => {
         return send(400, { error: { message: 'The reasoning_content in the thinking mode must be passed back to the API.' } });
       }
       chatRequests.push(body);
-      beforeReply?.();
+      await beforeReply?.();
       const reply = script.shift() ?? { text: 'done' };
       if ('error' in reply) return send(reply.status ?? 400, { error: { message: reply.error } });
       const chunks: unknown[] = [];
@@ -273,7 +273,9 @@ test('agent compacts automatically when the context fills up', async () => {
   fs.writeFileSync(path.join(workdir, 'a.txt'), 'A'.repeat(3000));
   fs.writeFileSync(path.join(workdir, 'b.txt'), 'B'.repeat(3000));
   fs.writeFileSync(path.join(workdir, 'c.txt'), 'C'.repeat(3000));
-  const { agent, posted, logs } = await makeAgent(3000);
+  // Small enough that three files overflow it, with room for the system prompt and the tool definitions.
+  const WINDOW = 3600;
+  const { agent, posted, logs } = await makeAgent(WINDOW);
   script = [
     { tools: [{ name: 'read_file', args: { path: 'a.txt' } }] },
     { tools: [{ name: 'read_file', args: { path: 'b.txt' } }] },
@@ -292,7 +294,7 @@ test('agent compacts automatically when the context fills up', async () => {
   assert.match(lastReq.messages[1].content, /Summary of the work so far:\nSUMMARY #\d+/);
   assert.match(lastReq.messages[1].content, /Original request from the user:\nRead the three files/);
   // Every request stayed under the configured window.
-  for (const r of chatRequests) assert.ok(estimateUsage(r) < 3000, `request of ~${estimateUsage(r)} tokens`);
+  for (const r of chatRequests) assert.ok(estimateUsage(r) < WINDOW, `request of ~${estimateUsage(r)} tokens`);
   assert.ok(posted.some((m) => m.type === 'item/update' && m.patch.text === 'Finished reading.'));
 });
 
@@ -302,7 +304,7 @@ test('tier 1: re-reading the same file is compacted without any model call', asy
   let version = 0;
   beforeReply = () => fs.writeFileSync(path.join(workdir, 'same.txt'), `${'S'.repeat(3000)}\nversion ${++version}`);
   mock.settings['aiCodeBuddy.compaction.threshold'] = 0.5;
-  const { agent, posted } = await makeAgent(10000);
+  const { agent, posted } = await makeAgent(12000);
   script = [1, 2, 3, 4, 5].map(() => ({ tools: [{ name: 'read_file', args: { path: 'same.txt' } }] }));
   script.push({ text: 'Read it many times.' });
   await agent.send('Keep reading same.txt');
@@ -349,19 +351,19 @@ test('agent learns the real context limit from an overflow error, compacts and r
   const { agent, profiles, posted } = await makeAgent();
   script = [
     { tools: [{ name: 'read_file', args: { path: 'big.txt' } }] },
-    { error: "This model's maximum context length is 2500 tokens. However, your messages resulted in 3300 tokens." },
+    { error: "This model's maximum context length is 3500 tokens. However, your messages resulted in 6300 tokens." },
     { text: 'Recovered.' },
   ];
   await agent.send('Summarize big.txt');
 
-  assert.equal(profiles.learnedContext('t', 'test-model'), 2500);
-  assert.ok(notices(posted).some((t) => /context limit of 2\.5k tokens/.test(t)), notices(posted).join('\n'));
+  assert.equal(profiles.learnedContext('t', 'test-model'), 3500);
+  assert.ok(notices(posted).some((t) => /context limit of 3\.5k tokens/.test(t)), notices(posted).join('\n'));
   assert.ok(summaryRequests.length >= 1);
   assert.equal(chatRequests.length, 3);
-  assert.ok(estimateUsage(chatRequests[2]) < 2500, `retry was ~${estimateUsage(chatRequests[2])} tokens`);
+  assert.ok(estimateUsage(chatRequests[2]) < 3500, `retry was ~${estimateUsage(chatRequests[2])} tokens`);
   assert.ok(posted.some((m) => m.type === 'item/update' && m.patch.text === 'Recovered.'));
   const usage = posted.filter((m) => m.type === 'usage').at(-1).usage;
-  assert.equal(usage.contextWindow, 2500);
+  assert.equal(usage.contextWindow, 3500);
   assert.equal(usage.source, 'learned');
 });
 
@@ -1461,7 +1463,7 @@ test('Plan mode: read-only tools and the Plan model; "Act on this plan" continue
   ];
   await agent.send('Plan creating b.txt');
 
-  const PLAN_TOOLS = ['fetch_url', 'find_symbol', 'list_files', 'read_file', 'read_output', 'recall', 'search_files', 'update_task_notes'];
+  const PLAN_TOOLS = ['fetch_url', 'find_symbol', 'list_files', 'read_file', 'read_output', 'read_process', 'recall', 'search_files', 'update_task_notes'];
   for (const r of chatRequests.slice(0, 3)) {
     assert.equal(r.model, 'planner');
     assert.deepEqual(r.tools.map((t: any) => t.function.name).sort(), PLAN_TOOLS);
@@ -1833,7 +1835,7 @@ test('session notes file: reminder, carried into the next task, reloaded after c
   let version = 0;
   beforeReply = () => fs.writeFileSync(path.join(workdir, 'same.txt'), `${'S'.repeat(3000)}\nversion ${++version}`); // not a loop
   mock.settings['aiCodeBuddy.compaction.threshold'] = 0.5;
-  const { agent, posted } = await makeAgent(10000);
+  const { agent, posted } = await makeAgent(12000);
   const reads = () => [1, 2, 3, 4, 5].map(() => ({ tools: [{ name: 'read_file', args: { path: 'same.txt' } }] }));
 
   // 1. No notes yet: the first compaction reminds the model to write some; then it does.
@@ -2220,6 +2222,111 @@ test('"Continue while running" lets the task go on while the command keeps runni
   assert.ok(pid && isAlive(pid));
   await stopBackgroundCommands();
   await within(10_000, () => !isAlive(pid), 'the program to stop');
+  agent.dispose();
+});
+
+/** A web app that prints its address once it serves a page on 127.0.0.1:<port>, then "tick N" every 400 ms. */
+function appScript(): string {
+  const file = path.join(workdir, 'app.js');
+  fs.writeFileSync(
+    file,
+    [
+      "const http = require('http');",
+      'const port = Number(process.argv[2]);',
+      "process.stdout.on('error', () => {});",
+      "console.log('starting up');",
+      'http.createServer((req, res) => {',
+      "  res.setHeader('content-type', 'text/html');",
+      "  res.end('<html><head><title>Test app</title></head><body><h1>Hello from the app</h1></body></html>');",
+      "}).listen(port, '127.0.0.1', () => console.log('Local: http://localhost:' + port + '/'));",
+      "let n = 0; setInterval(() => console.log('tick ' + ++n), 400);",
+    ].join('\n'),
+  );
+  return file;
+}
+
+async function freePort(): Promise<number> {
+  const srv = http.createServer();
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  const port = (srv.address() as AddressInfo).port;
+  await new Promise((r) => srv.close(r));
+  return port;
+}
+
+test('background processes: start_process waits until ready, fetch_url opens its pages without asking, the chat lists it, and the user\'s Stop reaches the model', async () => {
+  mock.settings['aiCodeBuddy.autoApprove.webFetch'] = false;
+  const { agent, posted } = await makeAgent();
+  const port = await freePort();
+  const command = `node "${appScript()}" ${port}`;
+  script = [
+    { tools: [{ name: 'start_process', args: { name: 'web', command, wait_for: 'Local:' } }] },
+    { tools: [{ name: 'fetch_url', args: { url: `http://127.0.0.1:${port}/` } }] },
+    { tools: [{ name: 'list_files', args: {} }] },
+    { tools: [{ name: 'read_process', args: { name: 'web' } }] },
+    { text: 'Checked.' },
+  ];
+  // The user presses Stop on the process in the chat before the model's third step.
+  let replies = 0;
+  beforeReply = async () => {
+    if (++replies === 3) await agent.stopProcess('web');
+  };
+  // Anything that asks for approval fails the test (rejected at once, so it cannot hang).
+  const asked: string[] = [];
+  const watcher = setInterval(() => {
+    for (const m of posted) {
+      if (m.type === 'item/update' && m.patch.status === 'approval' && !asked.includes(m.id)) {
+        asked.push(m.id);
+        agent.resolveApproval(m.id, false);
+      }
+    }
+  }, 20);
+  try {
+    await agent.send('Start the app and check its page');
+  } finally {
+    clearInterval(watcher);
+  }
+  assert.deepEqual(asked, [], 'nothing asked: commands are auto-approved, and the page belongs to the started process');
+
+  // Each tool result once, in order (the last request carries them all).
+  const results = chatRequests.at(-1).messages.filter((m: any) => m.role === 'tool').map((m: any) => String(m.content));
+  assert.match(results[0], /^Started "web": node .*\nReady after [\d.]+s: "Local:" appeared in its output\./);
+  assert.match(results[1], /^URL: http:\/\/127\.0\.0\.1:\d+\/\nStatus: 200 \(text\/html\)\nTitle: Test app\nServed by the background process "web"\./);
+  assert.match(results[1], /Hello from the app/);
+  // The chat listed it while it ran, with its address.
+  assert.ok(posted.some((m) => m.type === 'state' && m.state.processes.some((p: any) => p.name === 'web' && p.urls.includes(`http://localhost:${port}/`))));
+  // The user's Stop is told with the next step, and read_process shows it ended.
+  assert.match(results[2], /Note: the user stopped the background process "web" \(node /);
+  assert.match(results[3], /^"web" has ended \(stopped by the user\)/);
+  assert.deepEqual(posted.filter((m) => m.type === 'state').at(-1).state.processes, []);
+  agent.dispose();
+});
+
+test('start_process asks like a command (saying it keeps running), is checked before asking, and is not offered in Plan mode', async () => {
+  mock.settings['aiCodeBuddy.autoApprove.commands'] = false;
+  const { agent, posted } = await makeAgent();
+  script = [{ tools: [{ name: 'start_process', args: { name: 'web', command: 'node app.js' } }] }, { text: 'ok' }];
+  const done = agent.send('Start it');
+  const id = await waitForApproval(posted);
+  assert.ok(id, 'it asks');
+  const card = posted.find((m) => m.type === 'item/update' && m.id === id && m.patch.status === 'approval');
+  assert.match(card.patch.approvalNote, /^node app\.js\n\(keeps running in the background as "web"\)$/);
+  agent.resolveApproval(id!, false);
+  await done;
+  assert.ok(posted.some((m) => m.type === 'item/update' && m.id === id && m.patch.status === 'rejected'), 'declined');
+  assert.equal(findServer(path.join(workdir, 'app.js')), undefined, 'nothing was started');
+
+  // A missing name is an error before anything is asked.
+  script = [{ tools: [{ name: 'start_process', args: { command: 'node app.js' } }] }, { text: 'ok' }];
+  await agent.send('Again');
+  assert.match(toolResults().at(-1)!, /^Error: The "name" argument is required/);
+
+  // Plan mode offers read_process (it changes nothing) but not start_process or stop_process.
+  await agent.switchMode('plan');
+  script = [{ text: 'A plan.' }];
+  await agent.send('Plan it');
+  const names = (chatRequests.at(-1).tools ?? []).map((t: any) => t.function.name);
+  assert.ok(names.includes('read_process'));
+  assert.ok(!names.includes('start_process') && !names.includes('stop_process'));
   agent.dispose();
 });
 

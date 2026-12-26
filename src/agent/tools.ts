@@ -6,9 +6,10 @@ import { ChildProcess, spawn } from 'child_process';
 import { ApprovalKind } from '../protocol';
 import { OUTLINE_MARK } from '../context/pruner';
 import { ToolDefinition } from '../types';
-import { resolveShell } from './shell';
+import { COMMAND_ENV, resolveShell } from './shell';
+import { ProcessManager, processName, waitPattern } from './backgroundProcesses';
 import { describePrograms, descendantsOf, isRunning, keepInBackground, killLeftovers, killTree, listProcesses, stopHint } from './processes';
-import { checkWebUrl, fetchWebPage, isPrivateHost, isPrivateTarget } from './webFetch';
+import { checkWebUrl, fetchWebPage, isPrivateHost, isPrivateTarget, WebPage } from './webFetch';
 
 export interface ApprovalRequest {
   kind: ApprovalKind;
@@ -47,6 +48,8 @@ export interface ToolContext {
   keepRunning?: AbortSignal;
   /** run_command: wait this long for the output to close after the shell ended (tests). */
   exitGraceMs?: number;
+  /** The programs started with start_process (this window's). */
+  processes?: ProcessManager;
 }
 
 export interface ToolOutcome {
@@ -121,7 +124,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
   ),
   tool(
     'run_command',
-    'Run a shell command and return its combined output and exit code. The command must not wait for interactive input and must end on its own: start servers and watchers in the background (with their output going to a log file) and check on them with separate commands.',
+    'Run a shell command and return its combined output and exit code. The command must not wait for interactive input and must end on its own (use start_process for servers and watchers).',
     {
       command: { type: 'string', description: 'The command line to run.' },
       cwd: { type: 'string', description: 'Working directory relative to the workspace root. Optional.' },
@@ -129,8 +132,38 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     ['command'],
   ),
   tool(
+    'start_process',
+    'Start a program that keeps running (dev server, watcher, app) under a name and wait until it is ready. Use it instead of run_command for anything that does not end on its own.',
+    {
+      name: { type: 'string', description: 'Short name for it, e.g. "web".' },
+      command: { type: 'string', description: 'The command line to run.' },
+      cwd: { type: 'string', description: 'Working directory relative to the workspace root. Optional.' },
+      wait_for: { type: 'string', description: 'Text in its output meaning it is ready (case ignored), or a /regex/. Optional.' },
+      port: { type: 'integer', description: 'Ready when this port accepts connections. Optional.' },
+      timeout_seconds: { type: 'integer', description: 'Seconds to wait until ready (default 60, or 10 without wait_for and port).' },
+    },
+    ['name', 'command'],
+  ),
+  tool(
+    'read_process',
+    'Show the new output of a start_process program and whether it still runs; without a name, list them. With wait_for, first wait for that text in new output.',
+    {
+      name: { type: 'string', description: 'Its name. Optional.' },
+      wait_for: { type: 'string', description: 'Text (case ignored) or /regex/ to wait for. Optional.' },
+      timeout_seconds: { type: 'integer', description: 'Seconds wait_for may wait (default 30).' },
+      tail: { type: 'integer', description: 'Show its last N lines instead of only new output. Optional.' },
+    },
+    [],
+  ),
+  tool(
+    'stop_process',
+    'Stop a start_process program and the programs it started.',
+    { name: { type: 'string', description: 'Its name.' } },
+    ['name'],
+  ),
+  tool(
     'fetch_url',
-    'Fetch a web page or other text resource over http(s) and return it as text (HTML becomes plain text with links). Use it for documentation, issues or references the user points to.',
+    'Fetch a web page or other text resource over http(s) and return it as text (HTML becomes plain text with links). Use it for documentation, issues or references the user points to, and for pages of start_process programs.',
     { url: { type: 'string', description: 'The full address, starting with https:// or http://.' } },
     ['url'],
   ),
@@ -191,6 +224,7 @@ const TOOL_NAMES = new Set(TOOL_DEFINITIONS.map((t) => t.function.name));
 /** Tools that cannot change the workspace: the only ones offered in Plan mode. */
 export const READ_ONLY_TOOLS = new Set([
   'read_file', 'list_files', 'search_files', 'find_symbol', 'fetch_url', 'read_output', 'recall', 'update_task_notes', 'load_skill',
+  'read_process',
 ]);
 
 export function toolsForMode(
@@ -226,6 +260,12 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
       return replaceInFileTool(args, ctx);
     case 'run_command':
       return runCommandTool(args, ctx);
+    case 'start_process':
+      return startProcessTool(args, ctx);
+    case 'read_process':
+      return readProcessTool(args, ctx);
+    case 'stop_process':
+      return stopProcessTool(args, ctx);
     case 'find_symbol':
       return findSymbolTool(args, ctx);
     case 'fetch_url':
@@ -252,6 +292,12 @@ export function summarizeToolArgs(name: string, args: Record<string, unknown>): 
       return s(args.path);
     case 'run_command':
       return s(args.command);
+    case 'start_process':
+      return `${s(args.name)}: ${s(args.command)}`;
+    case 'read_process':
+      return `${s(args.name) || '(all)'}${args.wait_for ? ` (wait for "${s(args.wait_for)}")` : ''}${args.tail ? ` (last ${String(args.tail)} lines)` : ''}`;
+    case 'stop_process':
+      return s(args.name);
     case 'fetch_url':
       return s(args.url);
     case 'find_symbol':
@@ -826,8 +872,79 @@ async function runCommandTool(args: Record<string, unknown>, ctx: ToolContext): 
   return withFeedback({ output: result.output, fullOutput: result.full, note: result.note }, approval);
 }
 
+function processManager(ctx: ToolContext): ProcessManager {
+  if (!ctx.processes) throw new Error('Background processes are not available here.');
+  return ctx.processes;
+}
+
+/** A whole number of seconds from 1 to 600 (10 minutes), or the default. */
+function secondsArg(v: unknown, fallback: number): number {
+  const n = intArg(v);
+  return Math.min(600, Math.max(1, n ?? fallback)) * 1000;
+}
+
+async function startProcessTool(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutcome> {
+  const processes = processManager(ctx);
+  const command = typeof args.command === 'string' ? args.command.trim() : '';
+  if (!command) throw new Error('The "command" argument is required.');
+  const name = processName(args.name);
+  let cwd = ctx.root ?? os.homedir();
+  let cwdLabel = '';
+  if (typeof args.cwd === 'string' && args.cwd.trim()) {
+    const t = resolveTarget(ctx, args.cwd);
+    cwd = t.abs;
+    cwdLabel = ` (in ${t.rel})`;
+  }
+  const waitFor = waitPattern(args.wait_for);
+  const portArg = intArg(args.port);
+  if (portArg !== undefined && (portArg < 1 || portArg > 65535)) throw new Error(`${portArg} is not a port number (1 to 65535).`);
+  // Checked before asking, so the user is not asked about something that cannot start.
+  processes.checkCanStart(name);
+  const approval = await ctx.requestApproval({ kind: 'command', note: `${command}${cwdLabel}\n(keeps running in the background as "${name}")` });
+  if (!approval.approved) return rejected('command', approval);
+  const result = await processes.start({
+    name,
+    command,
+    cwd,
+    cwdLabel,
+    shell: ctx.commandShell,
+    waitFor,
+    port: portArg,
+    timeoutMs: secondsArg(args.timeout_seconds, waitFor || portArg ? 60 : 10),
+    maxChars: ctx.maxOutputChars,
+    signal: ctx.signal,
+    stopSignal: ctx.stopCommand,
+    keepSignal: ctx.keepRunning,
+    onOutput: ctx.onOutput,
+  });
+  return withFeedback({ output: result.output, fullOutput: result.full }, approval);
+}
+
+async function readProcessTool(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutcome> {
+  const name = typeof args.name === 'string' && args.name.trim() ? args.name.trim() : undefined;
+  const tail = intArg(args.tail);
+  const output = await processManager(ctx).read({
+    name,
+    waitFor: waitPattern(args.wait_for),
+    timeoutMs: secondsArg(args.timeout_seconds, 30),
+    tail: tail && tail > 0 ? Math.min(tail, 2000) : undefined,
+    maxChars: ctx.maxOutputChars,
+    signal: ctx.signal,
+  });
+  return { output };
+}
+
+async function stopProcessTool(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutcome> {
+  const name = typeof args.name === 'string' ? args.name.trim() : '';
+  if (!name) throw new Error('The "name" argument is required.');
+  return { output: await processManager(ctx).stop(name, 'agent', Math.min(4000, ctx.maxOutputChars)) };
+}
+
 async function fetchUrlTool(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutcome> {
   const url = checkWebUrl(args.url);
+  // A page of a program the agent started (and the user approved) on this computer: no need to ask again.
+  const owner = ctx.processes ? await ctx.processes.ownerOfUrl(url) : undefined;
+  if (owner) return fetchOwnPage(url, owner, ctx);
   // Judged by the name alone before asking: looking the name up would already send it to a DNS server,
   // and a model tricked by a page could hide data in the name.
   const localByName = isPrivateHost(url);
@@ -860,14 +977,48 @@ async function fetchUrlTool(args: Record<string, unknown>, ctx: ToolContext): Pr
     });
     return again.approved;
   });
+  return withFeedback(pageOutcome(page, ctx), approval);
+}
+
+/**
+ * A page served by a process the agent started: fetched without asking (starting the process was approved),
+ * except in an untrusted folder. A redirect anywhere else follows the usual rules.
+ */
+async function fetchOwnPage(url: string, owner: string, ctx: ToolContext): Promise<ToolOutcome> {
+  const approval = await ctx.requestApproval({ kind: 'web', note: `${url} (a page of the background process "${owner}")`, autoApprove: true });
+  if (!approval.approved) return rejected('web', approval);
+  let page: WebPage;
+  try {
+    page = await fetchWebPage(url, ctx.signal, async (next) => {
+      if (await ctx.processes?.ownerOfUrl(next)) return true;
+      const local = await isPrivateTarget(next);
+      const again = await ctx.requestApproval({
+        kind: 'web',
+        note: `${next} (redirected from ${url})`,
+        force: local,
+        warning: local ? 'The page redirects to an address on your computer or local network.' : undefined,
+      });
+      return again.approved;
+    });
+  } catch (e) {
+    // Node's fetch says only "fetch failed"; the reason is in its cause.
+    const cause = (e as { cause?: { code?: string; message?: string } }).cause;
+    const reason = cause?.code === 'ECONNREFUSED' ? 'nothing accepts connections there (any more)' : (cause?.message ?? (e as Error).message);
+    throw new Error(`Could not load ${url} from the background process "${owner}": ${reason}. read_process shows whether it still runs.`);
+  }
+  return withFeedback(pageOutcome(page, ctx, `Served by the background process "${owner}".`), approval);
+}
+
+function pageOutcome(page: WebPage, ctx: ToolContext, note?: string): ToolOutcome {
   const header = [
     `URL: ${page.url}`,
     `Status: ${page.status}${page.contentType ? ` (${page.contentType.split(';')[0]})` : ''}`,
     page.title ? `Title: ${page.title}` : '',
+    note ?? '',
   ].filter(Boolean);
   const full = `${header.join('\n')}\n\n${page.text || '(The page has no readable text.)'}${page.truncated ? '\n\n(Only the first 5 MB were downloaded.)' : ''}`;
   const output = full.length > ctx.maxOutputChars ? `${full.slice(0, ctx.maxOutputChars)}\n…(shortened)` : full;
-  return withFeedback({ output, fullOutput: output === full ? undefined : full }, approval);
+  return { output, fullOutput: output === full ? undefined : full };
 }
 
 const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g;
@@ -893,7 +1044,7 @@ function runShell(command: string, cwd: string, ctx: ToolContext): Promise<Shell
     try {
       child = spawn(shell.file, shell.args(command), {
         cwd,
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', PAGER: 'cat', NO_COLOR: '1' },
+        env: { ...process.env, ...COMMAND_ENV },
         windowsVerbatimArguments: shell.verbatim,
         windowsHide: true,
         detached: process.platform !== 'win32',

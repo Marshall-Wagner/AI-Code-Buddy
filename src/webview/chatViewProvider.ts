@@ -247,6 +247,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         return this.agent.showFullOutput(String(msg.id));
       case 'commandControl':
         return this.agent.controlCommand(String(msg.id), msg.action === 'keep' ? 'keep' : 'stop');
+      case 'stopProcess':
+        return this.agent.stopProcess(String(msg.name));
+      case 'showProcessOutput':
+        return this.agent.showProcessOutput(String(msg.name));
       case 'backup':
         await vscode.commands.executeCommand(msg.action === 'import' ? 'aiCodeBuddy.importBackup' : 'aiCodeBuddy.exportBackup');
         return;
@@ -625,6 +629,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         </div>
         <div class="hint">Files outside the workspace, commands that change the Windows PATH, and everything in an untrusted folder always ask.</div>
       </div>
+    </div>
+    <div id="procBox" class="queue procs" hidden>
+      <div class="queue-head"><span id="procTitle"></span></div>
+      <div id="procList" role="list"></div>
     </div>
     <div id="queueBox" class="queue" hidden>
       <div class="queue-head"><span id="queueTitle"></span><button id="queueResume" class="link-btn" hidden>Resume</button></div>
