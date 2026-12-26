@@ -180,8 +180,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       case 'openPath':
         await vscode.window.showTextDocument(vscode.Uri.file(msg.path), { preview: false });
         return;
-      case 'send':
-        return this.agent.send(msg.text, Array.isArray(msg.images) ? msg.images.slice(0, MAX_IMAGES) : []);
+      case 'send': {
+        const quote =
+          msg.quote && typeof msg.quote.text === 'string' && (msg.quote.from === 'user' || msg.quote.from === 'assistant')
+            ? { text: msg.quote.text, from: msg.quote.from }
+            : undefined;
+        return this.agent.send(msg.text, Array.isArray(msg.images) ? msg.images.slice(0, MAX_IMAGES) : [], quote);
+      }
       case 'cancel':
         return this.agent.cancel();
       case 'newTask':
@@ -626,6 +631,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       <div id="queueList" role="list"></div>
     </div>
     <div id="slashMenu" class="slash-menu" role="listbox" hidden></div>
+    <div id="quoteBox" class="quote-box" hidden></div>
     <div id="attachments" class="attachments" hidden></div>
     <div id="attachWarn" class="hint warn-text" hidden></div>
     <textarea id="input" rows="3" placeholder="Describe a task, or type / for commands… (Enter to send, Shift+Enter for a new line)"></textarea>

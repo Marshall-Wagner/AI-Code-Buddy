@@ -108,7 +108,7 @@ export interface ModelInfo {
   price?: { input: number; output: number; cachedInput?: number };
 }
 
-export type ContextSource = 'override' | 'loaded' | 'learned' | 'server' | 'model-max' | 'preset' | 'default';
+export type ContextSource = 'override' | 'loaded' | 'remembered' | 'learned' | 'server' | 'model-max' | 'preset' | 'default';
 
 export interface ContextInfo {
   contextWindow: number;

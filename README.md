@@ -16,9 +16,9 @@ What it does:
 
 ## Install
 
-Download ai-code-buddy-1.1.3.vsix from the Releases page and install it:
+Download ai-code-buddy-1.2.0.vsix from the Releases page and install it:
 
-    codium --install-extension ai-code-buddy-1.1.3.vsix   # or: code --install-extension ...
+    codium --install-extension ai-code-buddy-1.2.0.vsix   # or: code --install-extension ...
 
 Then reload every open window with Developer: Reload Window.
 
@@ -107,6 +107,8 @@ Switch modes with the mode button under the input box, which opens a small menu 
 
 After a plan, "Act on this plan" switches to Act mode and carries it out, keeping the whole conversation.
 
+Each VS Code window keeps its own mode. A window opens in the mode you used last (the aiCodeBuddy.mode setting), and switching in one window doesn't change the others.
+
 ### Fallback model
 
 In Act mode, each tool result is checked for mistakes: invalid tool calls, edits that don't match the file, paths that don't exist, shell errors such as "command not found", repeating an action that already failed, repeating the same call with the same result for the third time, new errors VS Code reports in a file the agent just edited (these are also passed back to the model so it can fix them), and damage to the Windows PATH. A failing test run doesn't count, since that's part of normal work. After a set number of mistakes in a row, three by default or right away for PATH damage, the fallback model takes over the rest of the task with a summary of what went wrong. Your next message goes back to the Act model.
@@ -129,8 +131,9 @@ The extension uses the first of these that's available:
 2. For LM Studio, the context length the model is currently loaded with. This is checked again with every message, so a model you reload with a different setting is picked up.
 3. A limit learned from an error, when the server rejected a prompt as too long and said what its limit is.
 4. Context information in the server's model list, or llama.cpp's /props.
-5. The model's maximum context. For LM Studio models that aren't loaded yet, the smaller of that and the default is used, because LM Studio usually loads models with less than their maximum.
-6. The default context window setting (8192).
+5. For LM Studio, the context length the model was last loaded with, while LM Studio reports it as not loaded. That happens for a moment while a model is being reloaded or after LM Studio's engine restarts, and the model comes back with the same setting. A limit learned from an error after that point takes precedence.
+6. The model's maximum context. For LM Studio models that have never been seen loaded, the smaller of that and the default is used, because LM Studio usually loads models with less than their maximum.
+7. The default context window setting (8192).
 
 The meter under the model picker shows the estimated prompt size, the window size, where compaction will start and where the window size came from.
 
@@ -322,9 +325,15 @@ You can keep typing while the agent works. The Send button changes to Queue. A q
 
 Stop and errors pause the queue, and so does a message that can't run yet, for example when no model is selected. Resume, or sending a new message, picks it up again. New task and opening another chat clear the queue, while a queued /new keeps the messages after it for the new chat. While a slash command such as /code-review prepares its prompt, the agent counts as busy, so other messages are queued and Stop works.
 
+### Quoting a message
+
+Each message and reply has a Quote button. It puts the message above the input box, so you can ask about it. Select part of a message first to quote just that part; if the selection runs on into other messages, only the part in this message is quoted. The model gets the quote in front of your question, and your message in the chat shows the quote above the question. Long quotes are cut to a few lines there; click one to see all of it. You can also send a quote without a question, and the model explains it.
+
+Click × to remove a quote before sending. A queued message keeps its quote, and so do saved and exported chats. Slash commands don't use quotes, so after one the quote stays above the input box for your next message.
+
 ### Copying
 
-Select text in the chat and press Ctrl+C, or use the right-click menu. A single line is copied without a line break at the end, so a command you paste into a terminal waits for Enter. Code blocks have a Copy button, and so do run_command cards, whose Details also show the command as plain text.
+Select text in the chat and press Ctrl+C, or use the right-click menu. A single line is copied without a line break at the end, so a command you paste into a terminal waits for Enter. The Quote buttons, the times and the bar above code blocks are left out of copied text. Code blocks have a Copy button, and so do run_command cards, whose Details also show the command as plain text.
 
 ### Times
 

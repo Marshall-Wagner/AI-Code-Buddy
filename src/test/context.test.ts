@@ -272,4 +272,13 @@ test('context window resolution priority', () => {
   assert.equal(notLoaded.contextWindow, 8192);
   assert.equal(resolveContextWindow({ kind: 'openai', model: { id: 'x', maxContext: 65536 }, defaultContext: 8192 }).source, 'model-max');
   assert.equal(resolveContextWindow({ kind: 'openai', defaultContext: 12000 }).contextWindow, 12000);
+  // Not loaded right now, but seen loaded before: that size, never more than the model maximum.
+  const remembered = resolveContextWindow({ kind: 'lmstudio', model: { id: 'm', loaded: false, maxContext: 131072 }, lastLoaded: 32000, defaultContext: 8192 });
+  assert.deepEqual([remembered.contextWindow, remembered.source], [32000, 'remembered']);
+  assert.equal(resolveContextWindow({ kind: 'lmstudio', model: { id: 'm', loaded: false, maxContext: 16384 }, lastLoaded: 32000, defaultContext: 8192 }).contextWindow, 16384);
+  assert.equal(resolveContextWindow({ kind: 'lmstudio', lastLoaded: 32000, defaultContext: 8192 }).contextWindow, 32000, 'model details unavailable');
+  // The live value wins; a limit learned from an error since then too; other servers ignore it.
+  assert.equal(resolveContextWindow({ kind: 'lmstudio', model: lmLoaded, lastLoaded: 32000, defaultContext: 8192 }).contextWindow, 16384);
+  assert.equal(resolveContextWindow({ kind: 'lmstudio', model: { id: 'm', loaded: false }, learned: 20000, lastLoaded: 32000, defaultContext: 8192 }).contextWindow, 20000);
+  assert.equal(resolveContextWindow({ kind: 'openai', lastLoaded: 32000, defaultContext: 8192 }).contextWindow, 8192);
 });

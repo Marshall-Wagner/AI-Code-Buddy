@@ -7,6 +7,8 @@ export interface ContextResolutionInput {
   model?: ModelInfo;
   /** Limit learned from a context-overflow error for this profile + model. */
   learned?: number;
+  /** LM Studio: the context length the model was last seen loaded with. */
+  lastLoaded?: number;
   /** Assumed by the profile's provider preset when the server reports nothing. */
   presetContext?: number;
   /** The "Default Context Window" setting. */
@@ -16,7 +18,8 @@ export interface ContextResolutionInput {
 /**
  * Decides which context window to budget against.
  * Priority: manual override → LM Studio's live loaded context → limit learned from an overflow error →
- * context reported by the server → model maximum → default setting.
+ * context reported by the server → the context LM Studio last loaded the model with → model maximum →
+ * default setting.
  */
 export function resolveContextWindow(input: ContextResolutionInput): ContextInfo {
   const { kind, override, model, learned, defaultContext } = input;
@@ -43,6 +46,16 @@ export function resolveContextWindow(input: ContextResolutionInput): ContextInfo
       contextWindow: model.loadedContext,
       source: 'server',
       description: `Detected from the server${model.source ? ` (${model.source})` : ''}.`,
+    };
+  }
+  // LM Studio reports a model as not loaded while it is being reloaded (and after an engine restart or idle
+  // unloading), and it loads it again with the same settings: the last loaded size is the best estimate.
+  // Guessing 8K instead made the agent compact a 21K conversation down to 5K for nothing.
+  if (kind === 'lmstudio' && input.lastLoaded && input.lastLoaded > 0) {
+    return {
+      contextWindow: model?.maxContext ? Math.min(input.lastLoaded, model.maxContext) : input.lastLoaded,
+      source: 'remembered',
+      description: 'LM Studio does not have the model loaded right now (it loads it on the next request), so the context length it was last loaded with is used until then.',
     };
   }
   if (model?.maxContext) {

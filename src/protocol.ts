@@ -57,6 +57,8 @@ export interface UiUser {
   type: 'user';
   text: string;
   images?: Array<{ name: string; thumb: string }>;
+  /** The message part the user quoted with this message (shown above the question). */
+  quote?: QuoteRef;
 }
 export interface UiAssistant {
   id: string;
@@ -206,7 +208,7 @@ export interface StateView {
   systemPromptSource: 'workspace' | 'user';
   busy: boolean;
   /** Messages sent while the agent was working; they run in order when it is idle. */
-  queue: Array<{ id: string; text: string; images: number }>;
+  queue: Array<{ id: string; text: string; images: number; quoted?: boolean }>;
   /** The queue waits after Stop or an error until the user resumes it. */
   queuePaused: boolean;
   /** Chat history encryption: on, locked in this window, key remembered on this computer. */
@@ -251,8 +253,8 @@ export type ToWebview =
   | { type: 'history'; entries: HistoryEntryView[]; enabled: boolean; locked: boolean }
   | { type: 'openHistory' }
   | { type: 'icon'; icon: IconView }
-  /** A message back into the input box (edited from the queue, or not accepted), with its images. */
-  | { type: 'restoreDraft'; text: string; images: SendImage[] }
+  /** A message back into the input box (edited from the queue, or not accepted), with its images and quote. */
+  | { type: 'restoreDraft'; text: string; images: SendImage[]; quote?: QuoteRef }
   | { type: 'priceInfo'; info: PriceInfoView }
   /** Open the price editor for this model (from the "Enter prices" notice). */
   | { type: 'openPrices'; profileId: string; model: string }
@@ -269,9 +271,15 @@ export interface ProfileForm {
   sendReasoning?: boolean;
 }
 
+/** A message the user quoted to ask about (whole, or a selected part of it). */
+export interface QuoteRef {
+  text: string;
+  from: 'user' | 'assistant';
+}
+
 export type FromWebview =
   | { type: 'ready' }
-  | { type: 'send'; text: string; images?: SendImage[] }
+  | { type: 'send'; text: string; images?: SendImage[]; quote?: QuoteRef }
   | { type: 'pickImages' }
   | { type: 'listModels'; profileId: string }
   | { type: 'saveModelSetup'; setup: ModelSetup }

@@ -378,6 +378,41 @@ button.danger-btn {
   border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, transparent));
 }
 
+/* What a sent message quoted, above its question */
+.sent-quote {
+  padding: 3px 7px;
+  border-left: 3px solid var(--vscode-textBlockQuote-border);
+  background: var(--vscode-textBlockQuote-background);
+  border-radius: 2px;
+  font-size: 12px;
+}
+
+.sent-quote:not(:last-child) {
+  margin-bottom: 5px;
+}
+
+.sent-quote-label {
+  font-size: 10px;
+  opacity: 0.7;
+  user-select: none;
+}
+
+.sent-quote-text {
+  opacity: 0.85;
+  overflow-wrap: anywhere;
+}
+
+.sent-quote.long {
+  cursor: pointer;
+}
+
+.sent-quote.long:not(.open) .sent-quote-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+}
+
 .md {
   line-height: 1.5;
 }
@@ -455,6 +490,8 @@ button.danger-btn {
   padding: 2px 4px 2px 8px;
   opacity: 0.85;
   border-bottom: 1px solid var(--vscode-widget-border, transparent);
+  /* The language name and Copy are not part of copied or quoted text. */
+  user-select: none;
 }
 
 .copy-btn {
@@ -788,6 +825,50 @@ button.danger-btn {
 #composer.dragging {
   outline: 2px dashed var(--vscode-focusBorder);
   outline-offset: -4px;
+}
+
+.quote-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-bottom: 6px;
+  padding: 5px 8px;
+  border-left: 3px solid var(--vscode-inputOption-activeBorder, var(--vscode-focusBorder));
+  background: var(--vscode-editor-inactiveSelectionBackground, rgba(128, 128, 128, 0.15));
+  border-radius: 3px;
+}
+
+.quote-label {
+  flex-shrink: 0;
+  font-size: 11px;
+  opacity: 0.75;
+  white-space: nowrap;
+}
+
+.quote-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.quote-note {
+  flex-basis: 100%;
+  font-size: 11px;
+  opacity: 0.75;
+}
+
+.quote-remove {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  line-height: 16px;
+  border-radius: 50%;
+  font-size: 12px;
 }
 
 .attachments {
@@ -1215,9 +1296,37 @@ details > summary {
   user-select: none;
 }
 
+/* Quote button under a message, next to its time */
+.item-actions {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 2px;
+  /* Not part of copied text: copying several messages leaves out "Quote" and the times. */
+  user-select: none;
+}
+
+.item-user .item-actions {
+  justify-content: flex-end;
+}
+
+.quote-btn {
+  font-size: 10px;
+  padding: 0 6px;
+  border-radius: 3px;
+  background: transparent;
+  border: 1px solid var(--vscode-input-border, rgba(128, 128, 128, 0.35));
+  color: inherit;
+  opacity: 0.6;
+  cursor: pointer;
+}
+
+.quote-btn:hover {
+  opacity: 1;
+}
+
 .item-time.block-time {
   display: block;
-  margin-top: 2px;
 }
 
 .item-user .item-time.block-time {

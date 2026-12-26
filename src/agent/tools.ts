@@ -597,59 +597,102 @@ async function listFilesTool(args: Record<string, unknown>, ctx: ToolContext): P
   return withFeedback({ output: `Contents of ${t.rel}${recursive ? ' (recursive)' : ''}:\n${body}${note}` }, approval);
 }
 
+/**
+ * The search pattern as a regular expression. Models write patterns in many ways: "/upload/i" and a leading
+ * "(?i)" (from other regex dialects) make it case-insensitive, and text that is not a valid JavaScript regex,
+ * such as "fun main(", is searched as plain text instead of failing.
+ */
+export function searchPattern(input: string): { re: RegExp; note?: string } {
+  let source = input;
+  let flags = '';
+  const slashed = /^\/(.+)\/([imsu]+)$/s.exec(source);
+  if (slashed) {
+    source = slashed[1];
+    flags = slashed[2];
+  }
+  if (source.startsWith('(?i)')) {
+    source = source.slice(4);
+    if (!flags.includes('i')) flags += 'i';
+  }
+  try {
+    return { re: new RegExp(source, flags) };
+  } catch (e) {
+    return {
+      re: new RegExp(source.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags),
+      note: `"${source}" is not a valid regular expression (${(e as Error).message}), so it was searched as plain text.`,
+    };
+  }
+}
+
 async function searchFilesTool(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutcome> {
   const source = typeof args.regex === 'string' ? args.regex : '';
   if (!source) throw new Error('The "regex" argument is required.');
-  let re: RegExp;
-  try {
-    re = new RegExp(source);
-  } catch (e) {
-    throw new Error(`Invalid regular expression: ${(e as Error).message}`);
-  }
+  const pattern = searchPattern(source);
   const t = resolveTarget(ctx, args.path, true);
   if (!t.inside) throw new Error('search_files can only search inside the workspace.');
   const approval = await ctx.requestApproval({ kind: 'read', note: `Search /${source}/ in ${t.rel}` });
   if (!approval.approved) return rejected('read', approval);
 
-  let pattern = typeof args.file_pattern === 'string' && args.file_pattern.trim() ? args.file_pattern.trim() : '**/*';
-  if (!pattern.includes('/')) pattern = `**/${pattern}`;
-  const files = await vscode.workspace.findFiles(new vscode.RelativePattern(vscode.Uri.file(t.abs), pattern), SEARCH_EXCLUDE, 5000);
-  files.sort((a, b) => a.fsPath.localeCompare(b.fsPath));
+  const st = await fs.stat(t.abs).catch(() => undefined);
+  if (!st) throw new Error(`Not found: ${t.rel}`);
+  let files: string[];
+  if (st.isFile()) {
+    // A single file is searched by itself (models often pass one).
+    files = [t.abs];
+  } else {
+    let glob = typeof args.file_pattern === 'string' && args.file_pattern.trim() ? args.file_pattern.trim() : '**/*';
+    if (!glob.includes('/')) glob = `**/${glob}`;
+    const found = await vscode.workspace.findFiles(new vscode.RelativePattern(vscode.Uri.file(t.abs), glob), SEARCH_EXCLUDE, 5000);
+    files = found.map((u) => u.fsPath).sort((a, b) => a.localeCompare(b));
+  }
 
+  const notes = pattern.note ? [pattern.note] : [];
+  let result = await scanFiles(files, pattern.re, ctx);
+  // Nothing with this exact letter case: the model most likely meant any case.
+  if (!result.entries.length && !pattern.re.flags.includes('i') && /[a-z]/i.test(pattern.re.source)) {
+    const anyCase = await scanFiles(files, new RegExp(pattern.re.source, `${pattern.re.flags}i`), ctx);
+    if (anyCase.entries.length) {
+      result = anyCase;
+      notes.push('No matches with this exact letter case; these match when case is ignored.');
+    }
+  }
+  const prefix = notes.map((n) => `${n}\n`).join('');
+  const where = st.isFile() ? t.rel : `${t.rel} (${files.length} files searched)`;
+  if (!result.entries.length) return withFeedback({ output: `${prefix}No matches for /${source}/ in ${where}.` }, approval);
+  const head = `Found ${result.entries.length}${result.truncated ? '+' : ''} matches in ${result.files} file${result.files === 1 ? '' : 's'}:`;
+  const tail = result.truncated ? '\n[Results truncated. Narrow the search with path or file_pattern.]' : '';
+  return withFeedback({ output: `${prefix}${head}\n${result.entries.join('\n')}${tail}` }, approval);
+}
+
+/** Matching lines as "path:line: text", within the output budget. */
+async function scanFiles(files: string[], re: RegExp, ctx: ToolContext): Promise<{ entries: string[]; files: number; truncated: boolean }> {
   const maxMatches = 250;
-  const results: string[] = [];
+  const entries: string[] = [];
   const matchedFiles = new Set<string>();
   let size = 0;
-  let truncated = false;
-  outer: for (const file of files) {
+  for (const file of files) {
     if (ctx.signal.aborted) break;
     let text: string;
     try {
-      const st = await fs.stat(file.fsPath);
+      const st = await fs.stat(file);
       if (st.size > 1024 * 1024) continue;
-      text = await readText(file.fsPath);
+      text = await readText(file);
     } catch {
       continue;
     }
-    const rel = path.relative(ctx.root!, file.fsPath).split(path.sep).join('/');
+    const rel = path.relative(ctx.root!, file).split(path.sep).join('/');
     const lines = text.split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
       if (!re.test(lines[i])) continue;
       const line = lines[i].trim();
       const entry = `${rel}:${i + 1}: ${line.length > 300 ? `${line.slice(0, 300)}…` : line}`;
-      if (results.length >= maxMatches || size + entry.length > ctx.maxOutputChars) {
-        truncated = true;
-        break outer;
-      }
-      results.push(entry);
+      if (entries.length >= maxMatches || size + entry.length > ctx.maxOutputChars) return { entries, files: matchedFiles.size, truncated: true };
+      entries.push(entry);
       matchedFiles.add(rel);
       size += entry.length + 1;
     }
   }
-  if (!results.length) return withFeedback({ output: `No matches for /${source}/ in ${t.rel} (${files.length} files searched).` }, approval);
-  const head = `Found ${results.length}${truncated ? '+' : ''} matches in ${matchedFiles.size} files:`;
-  const tail = truncated ? '\n[Results truncated. Narrow the search with path or file_pattern.]' : '';
-  return withFeedback({ output: `${head}\n${results.join('\n')}${tail}` }, approval);
+  return { entries, files: matchedFiles.size, truncated: false };
 }
 
 async function writeFileTool(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutcome> {

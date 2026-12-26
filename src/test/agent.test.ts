@@ -42,6 +42,8 @@ let modelExtra: Record<string, unknown> = {};
 let usageExtra: Record<string, unknown> = {};
 /** Runs before each scripted reply (e.g. to change a file between two reads of it). */
 let beforeReply: (() => void) | undefined;
+/** LM Studio's own model list (GET /api/v1/models); undefined answers 404 like other servers. */
+let lmNative: unknown;
 
 function estimateUsage(body: any): number {
   return Math.ceil((JSON.stringify(body.messages).length + JSON.stringify(body.tools ?? []).length) / 3.5);
@@ -57,6 +59,7 @@ before(async () => {
         res.end(typeof body === 'string' ? body : JSON.stringify(body));
       };
       if (req.url === '/v1/models') return send(200, { object: 'list', data: [{ id: 'test-model', object: 'model', ...modelExtra }] });
+      if (req.url === '/api/v1/models' && lmNative) return send(200, lmNative);
       if (req.url !== '/v1/chat/completions') return send(404, { error: 'not found' });
       const body = JSON.parse(raw);
       requestOrder.push(body);
@@ -110,6 +113,7 @@ beforeEach(() => {
   modelExtra = {};
   usageExtra = {};
   beforeReply = undefined;
+  lmNative = undefined;
   workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-test-'));
   mock.workspace.workspaceFolders = [{ uri: mock.Uri.file(workdir) }];
   for (const k of Object.keys(mock.settings)) delete mock.settings[k];
@@ -1478,6 +1482,150 @@ test('Plan mode: read-only tools and the Plan model; "Act on this plan" continue
   assert.equal(fs.readFileSync(path.join(workdir, 'b.txt'), 'utf8'), 'y');
 });
 
+/** The mode the view is told about in the last state message. */
+function reportedMode(posted: any[]): string {
+  return posted.filter((m) => m.type === 'state').at(-1).state.settings.mode;
+}
+
+test('mode: switching works even when settings.json cannot be written (unsaved changes); each window keeps its own mode', async () => {
+  const orig = mock.workspace.getConfiguration.bind(mock.workspace);
+  // Simulate "Unable to write into user settings because the file has unsaved changes".
+  mock.workspace.getConfiguration = ((section: string) => ({
+    ...orig(section),
+    update: async (key: string, value: unknown, target?: number) => {
+      if (`${section}.${key}` === 'aiCodeBuddy.mode') throw new Error('Unable to write into user settings because the file has unsaved changes');
+      return orig(section).update(key, value, target);
+    },
+  })) as typeof mock.workspace.getConfiguration;
+
+  const { agent, posted, logs } = await makeAgent();
+  try {
+    // The switch applies even though persisting it fails: no throw, and the view reports Plan mode.
+    await agent.switchMode('plan');
+    assert.equal(reportedMode(posted), 'plan');
+    assert.ok(logs.some((l) => /applies to this window only/.test(l)), 'the failed save is logged');
+
+    // A turn really runs in Plan mode.
+    script = [{ text: '1. Do the thing.' }];
+    chatRequests = [];
+    await agent.send('Plan it');
+    assert.match(chatRequests[0].messages[0].content, /PLAN MODE/);
+
+    // Another window (agent) on the same folder is unaffected by this one's override...
+    const other = await makeAgent();
+    try {
+      assert.equal(reportedMode(other.posted), 'act', 'a new window starts at the saved default');
+      await other.agent.switchMode('chat');
+      // ...and switching it does not drag this window along.
+      assert.equal(reportedMode(posted), 'plan');
+
+      // An external change to the setting (another machine, settings sync) also leaves an open window alone.
+      mock.workspaceSettings['aiCodeBuddy.mode'] = 'act';
+      assert.equal(reportedMode(posted), 'plan', 'an open window keeps its own mode');
+    } finally {
+      other.agent.dispose();
+    }
+
+    // Switching back to Act works the same way.
+    await agent.switchMode('act');
+    assert.equal(reportedMode(posted), 'act');
+  } finally {
+    mock.workspace.getConfiguration = orig;
+    agent.dispose();
+  }
+});
+
+test('quoting a message: the quote goes to the model in front of the question and is kept on the chat item; queued messages keep their quote; a quote alone can be sent', async () => {
+  mock.settings['aiCodeBuddy.autoApprove.fileEdits'] = false;
+  const { agent, posted } = await makeAgent();
+  const lastState = () => posted.filter((m) => m.type === 'state').at(-1).state;
+  const until = async (cond: () => boolean) => {
+    for (let i = 0; i < 300 && !cond(); i++) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(cond(), 'condition reached');
+  };
+
+  const userItems = () => posted.filter((m) => m.type === 'item/add' && m.item.type === 'user').map((m) => m.item);
+
+  // A quoted question: the model sees the quote block in front of it; the chat item keeps the question and
+  // the quote apart, so the bubble (and the saved chat) can show the quote above the question.
+  script = [{ text: 'It adds two numbers.' }];
+  await agent.send('What does this do?', [], { text: 'function add(a, b) {\n  return a + b;\n}', from: 'assistant' });
+  const prompt = chatRequests[0].messages.filter((m: any) => m.role === 'user').at(-1).content;
+  assert.equal(
+    prompt,
+    '[Quoted message from the assistant]\n> function add(a, b) {\n>   return a + b;\n> }\n\n---\n\nWhat does this do?',
+  );
+  assert.deepEqual(
+    userItems().map((i) => ({ text: i.text, quote: i.quote })),
+    [{ text: 'What does this do?', quote: { text: 'function add(a, b) {\n  return a + b;\n}', from: 'assistant' } }],
+  );
+
+  // An empty quote is dropped: plain message.
+  script = [{ text: 'ok' }];
+  await agent.send('Plain', [], { text: '   ', from: 'user' });
+  assert.equal(chatRequests[1].messages.filter((m: any) => m.role === 'user').at(-1).content, 'Plain');
+  assert.equal('quote' in userItems().at(-1), false, 'no quote on a plain message');
+
+  // A quote with no question is sent too: the model is asked to explain it.
+  script = [{ text: 'It sets x to 1.' }];
+  await agent.send('  ', [], { text: 'x = 1', from: 'assistant' });
+  assert.equal(
+    chatRequests[2].messages.filter((m: any) => m.role === 'user').at(-1).content,
+    '[Quoted message from the assistant]\n> x = 1\n\n---\n\n[The user sent the quote without a question.] Explain the quoted text.',
+  );
+  assert.deepEqual(userItems().at(-1).quote, { text: 'x = 1', from: 'assistant' });
+  assert.equal(userItems().at(-1).text, '', 'the bubble shows just the quote');
+  // Nothing at all (no text, no image, an empty quote) is still not sent.
+  const requestsBefore = chatRequests.length;
+  await agent.send('', [], { text: ' ', from: 'assistant' });
+  assert.equal(chatRequests.length, requestsBefore);
+
+  // Sent while the agent works: queued with its quote, and the delivered message carries it too.
+  script = [{ tools: [{ name: 'write_file', args: { path: 'a.txt', content: 'x' } }] }, { text: 'Done.' }];
+  const first = agent.send('Write a.txt');
+  // The write_file approval is kept and resolved at the end; waiting for a second one here would deadlock.
+  const postedSoFar = posted.length;
+  const approvalId = await waitForApproval(posted);
+  assert.ok(approvalId, 'the first tool call asks for approval');
+  await agent.send('And this one?', [], { text: 'the earlier reply', from: 'assistant' });
+  await until(() => lastState().queue.length === 1);
+  assert.equal(lastState().queue[0].quoted, true, 'the queue shows that the message has a quote');
+
+  // Editing it back into the input box gives the quote back with it.
+  const queuedId = lastState().queue[0].id;
+  agent.editQueued(queuedId);
+  await until(() => posted.slice(postedSoFar).some((m) => m.type === 'restoreDraft'));
+  const draft = posted.slice(postedSoFar).find((m) => m.type === 'restoreDraft');
+  assert.ok(draft, 'the queued message came back into the input box with its quote');
+  assert.deepEqual(draft.quote, { text: 'the earlier reply', from: 'assistant' });
+
+  // Sending it again while the approval is still pending queues it once more; resolving the approval then
+  // delivers both copies between tool steps. (editQueued alone would let scheduleQueue run it as its own turn.)
+  await agent.send('And this one?', [], { text: 'the earlier reply', from: 'assistant' });
+  await until(() => lastState().queue.length === 1 && lastState().queue[0].id !== queuedId);
+
+  agent.resolveApproval(approvalId!, true);
+  await first;
+  await until(() => !lastState().busy && lastState().queue.length === 0);
+  // The request after the write step carries the queued message (with its quote) as the last user message.
+  const lastUser = (r: any) => r.messages.filter((m: any) => m.role === 'user').at(-1).content as string;
+  const delivered = lastUser(chatRequests.at(-1));
+  assert.equal(chatRequests.at(-2).messages.at(-1).role, 'user', 'the write step came first');
+  assert.match(delivered, /while you were working/);
+  assert.match(delivered, /\[Quoted message from the assistant\]\n> the earlier reply\n\n---\n\nAnd this one\?/);
+  // The delivered message's chat item keeps its quote as well.
+  const deliveredItems = userItems().filter((i) => i.text === 'And this one?');
+  assert.ok(deliveredItems.length >= 1, 'the queued message is in the chat');
+  for (const i of deliveredItems) assert.deepEqual(i.quote, { text: 'the earlier reply', from: 'assistant' });
+
+  // A quote on a user message says so.
+  script = [{ text: 'ok' }];
+  await agent.send('Why?', [], { text: 'my first question', from: 'user' });
+  assert.match(lastUser(chatRequests.at(-1)), /^\[Quoted message from the user\]\n> my first question\n\n---\n\nWhy\?$/);
+
+  agent.dispose();
+});
+
 test('the fallback model takes over after repeated mistakes', async () => {
   const { agent, posted } = await makeAgent();
   await agent.saveModelSetup({
@@ -2226,5 +2374,81 @@ test('/code-review in a folder that is not a git repository: nested names, words
   script = [{ text: 'It is the entry point.' }];
   await agent.send('/explain App.kt');
   assert.match(lastPrompt(), /server\/src\/main\/App\.kt/);
+  agent.dispose();
+});
+
+test('LM Studio: while it reports the model as not loaded (reloading, engine restart), the last loaded context is used, not 8K', async () => {
+  const loaded = (ctx: number) => ({ models: [{ key: 'test-model', type: 'llm', max_context_length: 131072, loaded_instances: [{ id: 'test-model', config: { context_length: ctx } }] }] });
+  const notLoaded = { models: [{ key: 'test-model', type: 'llm', max_context_length: 131072, loaded_instances: [] }] };
+  lmNative = loaded(32000);
+  const { agent, posted, logs, profiles } = await makeAgent(undefined, { kind: 'lmstudio' });
+  const lastWindow = () => posted.filter((m) => m.type === 'usage').at(-1).usage;
+
+  // A long first message: about 11K tokens, more than 8K but far below 32K.
+  script = [{ text: 'Got it.' }];
+  await agent.send(`Here is the log:\n${'x'.repeat(40_000)}`);
+  assert.equal(lastWindow().contextWindow, 32000);
+  assert.equal(lastWindow().source, 'loaded');
+  assert.equal(profiles.lastLoadedContext('t', 'test-model'), 32000, 'remembered');
+
+  // The engine restarts: LM Studio lists the model as not loaded for a moment.
+  lmNative = notLoaded;
+  script = [{ text: 'Still here.' }];
+  await agent.send('Carry on');
+  assert.equal(summaryRequests.length + inContextRequests.length, 0, 'no compaction: the chat fits in 32K');
+  assert.ok(!notices(posted).some((t) => /^Compacting|^Context compacted/.test(t)), notices(posted).join('\n'));
+  assert.ok(logs.some((l) => /window=32000 \(remembered\)/.test(l)), logs.join('\n'));
+  assert.ok(logs.some((l) => /^\[context\] LM Studio reports test-model as not loaded; using 32000/.test(l)));
+
+  // Loaded again with another size: that one is remembered instead.
+  lmNative = loaded(16384);
+  await agent.refreshModels();
+  assert.equal(profiles.lastLoadedContext('t', 'test-model'), 16384);
+  agent.dispose();
+});
+
+test('mode: a window keeps the mode it opened with when another window switches (and saves the setting)', async () => {
+  const a = await makeAgent();
+  const b = await makeAgent();
+  try {
+    await a.agent.switchMode('plan');
+    assert.equal(mock.settings['aiCodeBuddy.mode'], 'plan', 'saved as the default for new windows');
+    assert.equal((b.agent as any).mode, 'act', 'the other open window is not dragged along');
+    const c = await makeAgent();
+    assert.equal((c.agent as any).mode, 'plan', 'a window opened afterwards starts in the saved mode');
+    c.agent.dispose();
+  } finally {
+    a.agent.dispose();
+    b.agent.dispose();
+  }
+});
+
+test('search_files: a file as the path, plain text that is not a regex, other regex dialects, any letter case, a wrong path', async () => {
+  fs.mkdirSync(path.join(workdir, 'server', 'src'), { recursive: true });
+  fs.writeFileSync(path.join(workdir, 'server', 'src', 'App.kt'), 'fun main() {\n  embeddedServer(Netty, port = 8080)\n}\n');
+  fs.writeFileSync(path.join(workdir, 'server', 'src', 'Upload.kt'), 'class FileUpload\n');
+  fs.writeFileSync(path.join(workdir, 'notes.md'), 'fun main( is the entry point\n');
+  const { agent } = await makeAgent();
+  const search = (args: Record<string, unknown>) => ({ tools: [{ name: 'search_files', args }] });
+  script = [
+    search({ regex: 'fun main(' }),
+    search({ regex: 'Netty', path: 'server/src/App.kt' }),
+    search({ regex: 'fileupload' }),
+    search({ regex: '/FILEUPLOAD/i', file_pattern: '*.kt' }),
+    search({ regex: '(?i)netty' }),
+    search({ regex: 'main', path: 'server/scr' }),
+    search({ regex: 'nothing-like-this' }),
+    { text: 'Searched.' },
+  ];
+  await agent.send('Find things');
+  const r = (agent as any).history.filter((m: any) => m.role === 'tool').map((m: any) => String(m.content));
+  assert.match(r[0], /^"fun main\(" is not a valid regular expression \(.*\), so it was searched as plain text\.\nFound 2 matches in 2 files:/);
+  assert.match(r[0], /server\/src\/App\.kt:1: fun main\(\) \{/);
+  assert.match(r[1], /^Found 1 matches in 1 file:\nserver\/src\/App\.kt:2: embeddedServer\(Netty, port = 8080\)/, 'a single file');
+  assert.match(r[2], /^No matches with this exact letter case; these match when case is ignored\.\nFound 1 matches in 1 file:\nserver\/src\/Upload\.kt:1: class FileUpload/);
+  assert.match(r[3], /^Found 1 matches in 1 file:\nserver\/src\/Upload\.kt:1/, '/.../i');
+  assert.match(r[4], /^Found 1 matches in 1 file:\nserver\/src\/App\.kt:2/, '(?i)');
+  assert.match(r[5], /^Error: Not found: server\/scr/, 'a wrong path is an error, not "no matches"');
+  assert.match(r[6], /^No matches for \/nothing-like-this\/ in \. \(\d+ files searched\)\.$/);
   agent.dispose();
 });

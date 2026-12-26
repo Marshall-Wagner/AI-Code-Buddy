@@ -63,7 +63,39 @@ export const workspace = {
       else store[`${section}.${key}`] = value;
     },
   }),
-  findFiles: async () => [] as Uri[],
+  /** A small real search: walks the base folder and matches simple globs (**, *, ?, {a,b}). */
+  findFiles: async (include: RelativePattern | string, _exclude?: unknown, max = 5000): Promise<Uri[]> => {
+    if (typeof include === 'string') return [];
+    const fsSync = require('node:fs') as typeof import('node:fs');
+    const pathMod = require('node:path') as typeof import('node:path');
+    const base = (include.base as Uri).fsPath;
+    const glob = include.pattern
+      .replace(/[.+^$()|[\]\\]/g, '\\$&')
+      .replace(/\{([^}]*)\}/g, (_m, alts: string) => `(?:${alts.split(',').join('|')})`)
+      .replace(/\*\*\//g, '\u0000')
+      .replace(/\*/g, '[^/]*')
+      .replace(/\?/g, '.')
+      .replace(/\u0000/g, '(?:.*/)?');
+    const re = new RegExp(`^${glob}$`);
+    const out: Uri[] = [];
+    const walk = (dir: string, rel: string) => {
+      let entries: import('node:fs').Dirent[] = [];
+      try {
+        entries = fsSync.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const e of entries) {
+        if (out.length >= max) return;
+        const childRel = rel ? `${rel}/${e.name}` : e.name;
+        if (e.isDirectory()) {
+          if (!['node_modules', '.git', 'build', 'out'].includes(e.name)) walk(pathMod.join(dir, e.name), childRel);
+        } else if (re.test(childRel)) out.push(Uri.file(pathMod.join(dir, e.name)));
+      }
+    };
+    walk(base, '');
+    return out;
+  },
   openTextDocument: async (arg: Uri | { content?: string; language?: string }) => {
     opened.push(arg);
     if (arg instanceof Uri) setTimeout(() => documentHooks.onOpen?.(arg.fsPath), 5);

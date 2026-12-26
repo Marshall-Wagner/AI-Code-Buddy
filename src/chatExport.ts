@@ -156,7 +156,11 @@ export function renderChatMarkdown(meta: ChatExportMeta, items: UiItem[]): strin
   for (const item of items) {
     switch (item.type) {
       case 'user':
-        out.push('## You', '', item.text.trim(), '');
+        out.push('## You', '');
+        if (item.quote?.text.trim()) {
+          out.push(`_Quoted from ${item.quote.from === 'user' ? 'your message' : 'the reply'}:_`, '', quote(item.quote.text.trim()), '');
+        }
+        if (item.text.trim()) out.push(item.text.trim(), '');
         if (item.images?.length) out.push(`_Attached image${item.images.length === 1 ? '' : 's'}: ${item.images.map((i) => i.name).join(', ')}_`, '');
         lastSpeaker = 'user';
         break;

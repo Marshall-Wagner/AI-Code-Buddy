@@ -82,6 +82,20 @@ test('markdown export contains the whole visible session', () => {
   assert.equal(md.match(/## Assistant/g)?.length, 1);
 });
 
+test('markdown export shows what a message quoted, above its question', () => {
+  const md = renderChatMarkdown(meta, [
+    { id: '1', type: 'assistant', text: 'Use a loop.\nOr recursion.', reasoning: '', streaming: false },
+    { id: '2', type: 'user', text: 'Which is faster?', quote: { text: 'Use a loop.\nOr recursion.', from: 'assistant' } },
+    { id: '3', type: 'assistant', text: 'The loop.', reasoning: '', streaming: false },
+    { id: '4', type: 'user', text: '', quote: { text: 'The loop.', from: 'assistant' } },
+    { id: '5', type: 'user', text: 'Again?', quote: { text: 'Which is faster?', from: 'user' } },
+  ]);
+  assert.match(md, /## You\n\n_Quoted from the reply:_\n\n> Use a loop\.\n> Or recursion\.\n\nWhich is faster\?\n/);
+  // A quote sent without a question: just the quote.
+  assert.match(md, /## You\n\n_Quoted from the reply:_\n\n> The loop\.\n\n## You/);
+  assert.match(md, /_Quoted from your message:_\n\n> Which is faster\?\n\nAgain\?/);
+});
+
 test('json export round-trips and never contains secrets', () => {
   const json = renderChatJson(meta, items, { history: [{ role: 'user', content: 'Fix the parser please' }], summary: 'S', originalTask: 'Fix' });
   const data = JSON.parse(json);

@@ -53,6 +53,7 @@ import {
   AppendField,
   HistoryEntryView,
   ProfileForm,
+  QuoteRef,
   SendImage,
   StateView,
   ToWebview,
@@ -188,6 +189,20 @@ async function newProblemsAfterEdit(uri: vscode.Uri, before: vscode.Diagnostic[]
   } catch {
     return [];
   }
+}
+
+/** A quoted message: trims the quote, drops it when empty. */
+function normalizeQuote(quote: QuoteRef): QuoteRef | undefined {
+  const text = (quote.text ?? '').trim();
+  return text ? { text, from: quote.from === 'user' ? 'user' : 'assistant' } : undefined;
+}
+
+/** Puts a quoted message in front of the question, so the model knows what it refers to. */
+function withQuote(quote: QuoteRef | undefined, text: string): string {
+  if (!quote) return text;
+  const block = quote.text.split('\n').map((l) => `> ${l}`).join('\n');
+  const question = text || '[The user sent the quote without a question.] Explain the quoted text.';
+  return `[Quoted message from the ${quote.from}]\n${block}\n\n---\n\n${question}`;
 }
 
 const TASK_KEY = 'aiCodeBuddy.currentTask';
@@ -341,11 +356,20 @@ export class Agent implements vscode.Disposable {
   /** LM Studio, or a server on this computer or the local network: its models cost nothing. */
   private readonly isLocalServer: (profile: ProviderProfile) => boolean;
 
+  /**
+   * This window's mode. It starts at the saved setting when the window opens and then changes only through this
+   * window's own switch, so switching in another window (which saves the setting) does not drag this one along.
+   */
+  private windowMode?: AgentMode;
+  get mode(): AgentMode {
+    return this.windowMode ?? getSettings().mode;
+  }
+
   private busy = false;
   private abort?: AbortController;
   private running?: Promise<void>;
   /** Messages sent while the agent was working, run in order when it is idle. */
-  private readonly queue: Array<{ id: string; text: string; images: SendImage[] }> = [];
+  private readonly queue: Array<{ id: string; text: string; images: SendImage[]; quote?: QuoteRef }> = [];
   /** After Stop or an error the queue waits until the user resumes it or sends something. */
   private queuePaused = false;
   private queueTimer?: ReturnType<typeof setTimeout>;
@@ -385,6 +409,7 @@ export class Agent implements vscode.Disposable {
     // The PATH guard reads the Windows registry and rules are read from the home folder; tests inject fakes.
     this.pathIO = options.pathGuardIO ?? (process.platform === 'win32' ? windowsPathIO : undefined);
     this.commandExitGraceMs = options.commandExitGraceMs;
+    this.windowMode = getSettings().mode;
     this.homeDir = options.homeDir ?? os.homedir();
     // Tests run their fake "cloud" server on this computer.
     this.isLocalServer = options.isLocalServer ?? ((p) => p.kind === 'lmstudio' || isLocalUrl(p.baseUrl) || isLanUrl(p.baseUrl));
@@ -484,7 +509,7 @@ export class Agent implements vscode.Disposable {
   }
 
   /** Plan mode uses its own model only when "separate Plan model" is on. */
-  private slotRole(mode = getSettings().mode): 'plan' | 'act' {
+  private slotRole(mode: AgentMode = this.mode): 'plan' | 'act' {
     return mode === 'plan' && this.profiles.modelSetup().separatePlan ? 'plan' : 'act';
   }
 
@@ -494,7 +519,7 @@ export class Agent implements vscode.Disposable {
   }
 
   /** The provider profile (with the selected model) for the current mode. */
-  private currentProfile(mode = getSettings().mode): ProviderProfile {
+  private currentProfile(mode: AgentMode = this.mode): ProviderProfile {
     const setup = this.profiles.modelSetup();
     const slot = this.slotRole(mode) === 'plan' ? setup.plan : setup.act;
     return this.profileForSlot(slot) ?? this.profileForSlot(setup.act) ?? this.profiles.active();
@@ -581,7 +606,8 @@ export class Agent implements vscode.Disposable {
     if (!refresh && this.modelCache.has(profile.id)) return this.modelCache.get(profile.id)!;
     try {
       return (await this.discoverFor(profile, 'reading model details')).models;
-    } catch {
+    } catch (e) {
+      this.log.appendLine(`[models] Could not read the model details of ${profile.name} (${errorMessage(e)}); using the last known ones.`);
       return this.modelCache.get(profile.id) ?? [];
     }
   }
@@ -598,13 +624,31 @@ export class Agent implements vscode.Disposable {
       const ep = resolveEndpoint(profile.kind, profile.baseUrl, await this.profiles.apiKey(profile.id));
       const result = await discoverModels(ep, { onRetry: (info) => this.logRetry(`${purpose} (${profile.name})`, info) });
       // The profile may have been pointed at another server while this request ran.
-      if (this.profiles.get(profile.id)?.baseUrl === profile.baseUrl) this.modelCache.set(profile.id, result.models);
+      if (this.profiles.get(profile.id)?.baseUrl === profile.baseUrl) {
+        this.modelCache.set(profile.id, result.models);
+        if (profile.kind === 'lmstudio') await this.rememberLoadedContexts(profile.id, result.models);
+      }
       return result;
     })().finally(() => {
       if (this.discovering.get(key) === run) this.discovering.delete(key);
     });
     this.discovering.set(key, run);
     return run;
+  }
+
+  /**
+   * Remembers the context length of each loaded LM Studio model, for the moments it is reported as not loaded
+   * (being reloaded, after an engine restart). A limit learned from an overflow error is older news than a
+   * model seen loaded, so it is dropped.
+   */
+  private async rememberLoadedContexts(profileId: string, models: ModelInfo[]): Promise<void> {
+    const current = this.profiles.get(profileId)?.model?.toLowerCase();
+    for (const m of models) {
+      if (!m.loaded || !m.loadedContext) continue;
+      await this.profiles.rememberLoadedContext(profileId, m.id, m.loadedContext);
+      const chosen = this.profiles.get(profileId)?.model;
+      if (chosen && current === m.id.toLowerCase() && this.profiles.learnedContext(profileId, chosen)) await this.profiles.setLearnedContext(profileId, chosen, undefined);
+    }
   }
 
   private logRetry(what: string, info: RetryInfo): void {
@@ -691,10 +735,10 @@ export class Agent implements vscode.Disposable {
       modelsError: this.modelsError,
       modelWarnings: this.modelWarnings,
       modelsLoading: this.modelsLoading,
-      settings: uiSettings(),
+      settings: { ...uiSettings(), mode: this.mode },
       systemPromptSource: systemPromptSource(),
       busy: this.working,
-      queue: this.queue.map((q) => ({ id: q.id, text: q.text, images: q.images.length })),
+      queue: this.queue.map((q) => ({ id: q.id, text: q.text, images: q.images.length, ...(q.quote ? { quoted: true } : {}) })),
       queuePaused: this.queuePaused,
       historyLock: { enabled: this.encryptionOn, locked: this.historyLocked, remembered: this.keyRemembered },
       usage: this.usageView(),
@@ -873,7 +917,8 @@ export class Agent implements vscode.Disposable {
   }
 
   private usageView(): UsageView {
-    const s = getSettings();
+    // The mode is this window's own, so the estimate matches what a turn would send.
+    const s: AgentSettings = { ...getSettings(), mode: this.mode };
     const ctx = this.contextInfo.contextWindow;
     return {
       cost: this.costView(),
@@ -988,6 +1033,7 @@ export class Agent implements vscode.Disposable {
       override: p.contextWindowOverride,
       model: this.modelInfo(p),
       learned: p.model ? this.profiles.learnedContext(p.id, p.model) : undefined,
+      lastLoaded: p.model ? this.profiles.lastLoadedContext(p.id, this.modelInfo(p)?.id ?? p.model) : undefined,
       presetContext: p.assumedContextWindow,
       defaultContext: getSettings().defaultContextWindow,
     });
@@ -1208,33 +1254,37 @@ export class Agent implements vscode.Disposable {
   // ------------------------------------------------------------------------------------------
   // Task control
 
-  /** Entry point for the chat input: a slash command or a message (optionally with images). */
-  async send(text: string, images: SendImage[] = [], fromQueue = false): Promise<void> {
+  /** Entry point for the chat input: a slash command or a message (optionally with images and a quote). */
+  async send(text: string, images: SendImage[] = [], quote?: QuoteRef, fromQueue = false): Promise<void> {
     text = text.trim();
-    if (!text && !images.length) return;
+    const quoted = quote ? normalizeQuote(quote) : undefined;
+    // A quote alone is a message too: the model is asked to explain it.
+    if (!text && !images.length && !quoted) return;
     if (this.historyLocked) {
       void vscode.window.showInformationMessage('The chat history is encrypted and locked. Unlock it with your passphrase first.');
-      if (!fromQueue) this.restoreDraft(text, images);
+      if (!fromQueue) this.restoreDraft(text, images, quoted);
       return;
     }
     if (this.working) {
       // Sent while the agent works: it runs after the current step, in order.
-      this.enqueue(text, images);
+      this.enqueue(text, images, quoted);
       return;
     }
     // Sending something yourself picks the queue up again after a Stop or an error.
     this.queuePaused = false;
     if (!this.trusted() && !this.restrictedSession) {
       this.addNotice('warning', 'This folder is not trusted. Trust it, or choose "Continue without trusting" on the trust screen, before using the agent here.');
-      if (!fromQueue) this.restoreDraft(text, images);
+      if (!fromQueue) this.restoreDraft(text, images, quoted);
       return;
     }
     try {
       const command = parseSlashCommand(text);
       if (!command) {
-        await this.startTurn(text, text, images);
+        await this.startTurn(text, withQuote(quoted, text || (images.length ? 'Look at the attached image(s).' : '')), images, quoted);
         return;
       }
+      // Slash commands build their own prompt from the raw message: a quote is not carried into them
+      // (the input box keeps it for the next message).
       // Busy while a command prepares its prompt (running git, reading files): nothing else may start a
       // turn on this conversation in between, and Stop works during the preparation as well.
       this.preparing = true;
@@ -1261,19 +1311,19 @@ export class Agent implements vscode.Disposable {
   // ------------------------------------------------------------------------------------------
   // Queued messages
 
-  private enqueue(text: string, images: SendImage[]): void {
+  private enqueue(text: string, images: SendImage[], quote?: QuoteRef): void {
     if (this.queue.length >= MAX_QUEUED) {
       void vscode.window.showWarningMessage(`At most ${MAX_QUEUED} messages can wait in the queue. The message is back in the input box.`);
-      this.restoreDraft(text, images);
+      this.restoreDraft(text, images, quote);
       return;
     }
-    this.queue.push({ id: `q${Date.now().toString(36)}${(this.idCounter++).toString(36)}`, text, images });
+    this.queue.push({ id: `q${Date.now().toString(36)}${(this.idCounter++).toString(36)}`, text, images, quote });
     void this.postState();
   }
 
-  /** Gives a message back to the input box (with its images), e.g. when it could not be queued. */
-  private restoreDraft(text: string, images: SendImage[]): void {
-    this.post({ type: 'restoreDraft', text, images });
+  /** Gives a message back to the input box (with its images and quote), e.g. when it could not be queued. */
+  private restoreDraft(text: string, images: SendImage[], quote?: QuoteRef): void {
+    this.post({ type: 'restoreDraft', text, images, quote });
   }
 
   removeQueued(id: string): void {
@@ -1289,7 +1339,7 @@ export class Agent implements vscode.Disposable {
     const q = this.queue.find((x) => x.id === id);
     if (!q) return;
     this.removeQueued(id);
-    this.restoreDraft(q.text, q.images);
+    this.restoreDraft(q.text, q.images, q.quote);
   }
 
   /** Queued messages belong to the conversation on screen: they go when another one is loaded. */
@@ -1336,12 +1386,12 @@ export class Agent implements vscode.Disposable {
       }
       this.queue.shift();
       void this.postState();
-      void this.send(next.text, next.images, true).catch((e) => this.log.appendLine(`[queue] ${errorMessage(e)}`));
+      void this.send(next.text, next.images, next.quote, true).catch((e) => this.log.appendLine(`[queue] ${errorMessage(e)}`));
     }, 0);
   }
 
   /** Runs one turn. `display` is what the chat shows; `prompt` is what the model receives. */
-  private async startTurn(display: string, prompt: string, images: SendImage[]): Promise<void> {
+  private async startTurn(display: string, prompt: string, images: SendImage[], quote?: QuoteRef): Promise<void> {
     if (this.prepareCancelled) {
       // Stop was pressed while a slash command prepared this turn.
       this.prepareCancelled = false;
@@ -1355,7 +1405,7 @@ export class Agent implements vscode.Disposable {
     }
     await this.exclusive(async (signal) => {
       try {
-        await this.runTurn(display, prompt, images, profile, signal);
+        await this.runTurn(display, prompt, images, profile, signal, quote);
       } catch (e) {
         if (signal.aborted || e instanceof CancelledError) {
           this.addNotice('info', this.queue.length ? 'Stopped. The queued messages wait until you resume them.' : 'Stopped.');
@@ -1494,9 +1544,16 @@ export class Agent implements vscode.Disposable {
   // ------------------------------------------------------------------------------------------
   // The agent loop
 
-  private async runTurn(display: string, prompt: string, images: SendImage[], startProfile: ProviderProfile, signal: AbortSignal): Promise<void> {
+  private async runTurn(
+    display: string,
+    prompt: string,
+    images: SendImage[],
+    startProfile: ProviderProfile,
+    signal: AbortSignal,
+    quote?: QuoteRef,
+  ): Promise<void> {
     // The mode is fixed for the whole turn, even if the user flips the switch meanwhile.
-    const mode = getSettings().mode;
+    const mode = this.mode;
     let profile = startProfile;
     let model = profile.model!;
     let client = await this.client(profile);
@@ -1531,6 +1588,7 @@ export class Agent implements vscode.Disposable {
       type: 'user',
       text: display,
       images: images.length ? images.map((i) => ({ name: i.name, thumb: i.thumb })) : undefined,
+      ...(quote ? { quote } : {}),
     });
     if (images.length && this.modelInfo(profile)?.vision === false) {
       this.addNotice('warning', 'LM Studio reports that the selected model does not support images. Load a vision model (e.g. Qwen2.5-VL, Gemma 3) to use them.');
@@ -1542,6 +1600,9 @@ export class Agent implements vscode.Disposable {
       void this.postState();
     }
     this.contextInfo = this.computeContextInfo(profile);
+    if (this.contextInfo.source === 'remembered') {
+      this.log.appendLine(`[context] LM Studio reports ${model} as not loaded; using ${this.contextInfo.contextWindow}, the context length it was last loaded with.`);
+    }
     // Rules and skills may have been edited since the last turn.
     await this.reloadProjectContext();
     this.postUsage();
@@ -1776,10 +1837,10 @@ export class Agent implements vscode.Disposable {
    */
   private deliverQueuedBetweenSteps(): boolean {
     if (this.queuePaused) return false;
-    const taken: Array<{ id: string; text: string; images: SendImage[] }> = [];
+    const taken: Array<{ id: string; text: string; images: SendImage[]; quote?: QuoteRef }> = [];
     while (this.queue.length && !parseSlashCommand(this.queue[0].text)) taken.push(this.queue.shift()!);
     if (!taken.length) return false;
-    const texts = taken.map((q) => q.text || (q.images.length ? 'Look at the attached image(s).' : '')).filter(Boolean);
+    const texts = taken.map((q) => withQuote(q.quote, q.text || (q.images.length ? 'Look at the attached image(s).' : ''))).filter(Boolean);
     this.pushUserMessage(
       `[The user sent this while you were working. Take it into account (answer it if it is a question), then carry on with the task unless it says otherwise.]\n${texts.join('\n\n')}`,
       taken.flatMap((q) => q.images.map((i) => ({ name: i.name, dataUrl: i.dataUrl }))),
@@ -1789,6 +1850,7 @@ export class Agent implements vscode.Disposable {
         type: 'user',
         text: q.text,
         images: q.images.length ? q.images.map((i) => ({ name: i.name, thumb: i.thumb })) : undefined,
+        ...(q.quote ? { quote: q.quote } : {}),
       });
     }
     this.log.appendLine(`[queue] ${taken.length} queued message(s) sent to the model between tool steps.`);
@@ -1939,7 +2001,7 @@ export class Agent implements vscode.Disposable {
 
   private async codeReviewPrompt(args: string, s: AgentSettings): Promise<string | undefined> {
     // Plan and Act mode can both read files.
-    const agentMode = s.mode !== 'chat';
+    const agentMode = this.mode !== 'chat';
     // "/code-review server security": the folder, then what to pay attention to.
     const { target, rest, matches } = await this.commandArgs(args);
     if (matches) throw this.ambiguousPath('code-review', args, matches);
@@ -2029,12 +2091,18 @@ export class Agent implements vscode.Disposable {
       this.addNotice('info', `VS Code reports no errors or warnings in ${file}. (Problems are usually only reported for files that are open.)`);
       return undefined;
     }
-    return fixPrompt(file, problems, s.mode === 'act');
+    return fixPrompt(file, problems, this.mode === 'act');
   }
 
   /** Switches Plan / Act / Chat (and with it, possibly the model). */
   async switchMode(mode: AgentMode): Promise<void> {
-    await updateUiSetting('mode', mode);
+    // Apply to this window first, so an unwritable settings.json can never leave the view stuck.
+    this.windowMode = mode;
+    try {
+      await updateUiSetting('mode', mode); // remembered for new windows (best effort)
+    } catch (e) {
+      this.log.appendLine(`[mode] "${mode}" applies to this window only: ${errorMessage(e)}`);
+    }
     this.onSelectionChanged();
     const p = this.currentProfile();
     const text =
@@ -2430,7 +2498,7 @@ export class Agent implements vscode.Disposable {
    * no longer visible, or remind it once to start keeping notes.
    */
   private notesAfterCompaction(summaryMade: boolean): void {
-    if (getSettings().mode === 'chat') return;
+    if (this.mode === 'chat') return;
     let text: string | undefined;
     if (this.notes) {
       // A summary block already contains the pinned notes; otherwise re-add them if the context lost them
@@ -2603,9 +2671,11 @@ export class Agent implements vscode.Disposable {
     client: ChatClient,
     profile: ProviderProfile,
     signal: AbortSignal,
-    s: AgentSettings,
+    settingsIn: AgentSettings,
     warned: boolean,
   ): Promise<boolean> {
+    // The mode is this window's own; the estimates must match what a turn would send.
+    const s: AgentSettings = { ...settingsIn, mode: this.mode };
     const ctx = this.contextInfo.contextWindow;
     const hardLimit = ctx - this.outputReserve(ctx, s);
     const before = this.estimatePrompt(s);
@@ -2639,7 +2709,8 @@ export class Agent implements vscode.Disposable {
     force = false,
     focus?: string,
   ): Promise<boolean> {
-    const s = getSettings();
+    // The mode is this window's own; the estimates and prompts must match what a turn would send.
+    const s: AgentSettings = { ...getSettings(), mode: this.mode };
     const ctx = this.contextInfo.contextWindow;
     const model = profile.model!;
     const before = this.estimatePrompt(s);
@@ -2787,9 +2858,11 @@ export class Agent implements vscode.Disposable {
     client: ChatClient,
     profile: ProviderProfile,
     signal: AbortSignal,
-    s: AgentSettings,
+    settingsIn: AgentSettings,
     focus?: string,
   ): Promise<string | undefined> {
+    // The mode is this window's own, so the summary prompt matches what a turn would send.
+    const s: AgentSettings = { ...settingsIn, mode: this.mode };
     const ctx = this.contextInfo.contextWindow;
     const words = summaryWordBudget(ctx);
     const instruction = IN_CONTEXT_SUMMARY_PROMPT.replace('{WORDS}', String(words)) + (focus ? `\n\nThe user asked the summary to focus on: ${focus}` : '');
@@ -3332,7 +3405,8 @@ export class Agent implements vscode.Disposable {
       model: profile.model,
       profileName: profile.name,
       messages: this.items.filter((i) => i.type === 'user').length,
-      tokens: this.estimatePrompt(),
+      // Counted against this window's mode, not the persisted setting (they differ while a mode override is active).
+      tokens: this.estimatePrompt({ ...getSettings(), mode: this.mode }),
       costUsage: Object.keys(this.chatUsage).length ? this.chatUsage : undefined,
     };
     // The saved copy already counts as saved (historyBase and historyDirty are part of it); if the write

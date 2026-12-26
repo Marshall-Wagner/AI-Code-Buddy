@@ -10,3 +10,6 @@ node_modules/**
 releases/**
 **/*.vsix
 scripts/**
+.ai-code-buddy/**
+.local-agent/**
+test-out*.txt

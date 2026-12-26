@@ -89,6 +89,7 @@
     svAuto: $('svAuto'),
     svAutoInfo: $('svAutoInfo'),
     slashMenu: $('slashMenu'),
+    quoteBox: $('quoteBox'),
     attachments: $('attachments'),
     attachWarn: $('attachWarn'),
     attachBtn: $('attachBtn'),
@@ -228,6 +229,10 @@
   const MAX_IMAGES = 6;
   const MAX_IMAGE_SIDE = 1568;
 
+  // The message quoted in the input box (whole or a selected part): { text, from } — sent along with the next message.
+  /** @type {{text: string, from: 'user' | 'assistant'} | null} */
+  let quote = null;
+
   // Slash command menu
   /** @type {any[]} */
   let slashMatches = [];
@@ -253,6 +258,7 @@
   const SOURCE_LABELS = {
     override: 'Context window: set manually',
     loaded: 'Context window: detected from LM Studio (loaded model)',
+    remembered: 'Context window: as LM Studio last loaded the model (not loaded right now)',
     learned: 'Context window: learned from a server error',
     server: 'Context window: reported by the server',
     'model-max': "Context window: the model's maximum",
@@ -553,6 +559,8 @@
     for (const { node } of items.values()) node.remove();
     items.clear();
     renderQueue.clear();
+    // A quoted draft belongs to the old conversation: /new, a history load or a task switch drops it.
+    setQuote(null);
     for (const item of list) addItem(item, false);
     ui.emptyState.hidden = list.length > 0;
     scrollToBottom();
@@ -582,7 +590,14 @@
       case 'user': {
         node.innerHTML = '<div class="bubble"></div>';
         const bubble = /** @type {HTMLElement} */ (node.firstChild);
-        bubble.textContent = item.text;
+        // What the message quoted, above the question (shortened; a click shows all of it).
+        if (item.quote && item.quote.text) bubble.appendChild(sentQuote(item.quote));
+        if (item.text) {
+          const text = document.createElement('div');
+          text.className = 'bubble-text';
+          text.textContent = item.text;
+          bubble.appendChild(text);
+        }
         if (item.images && item.images.length) {
           const row = document.createElement('div');
           row.className = 'user-images';
@@ -595,7 +610,11 @@
           }
           bubble.appendChild(row);
         }
-        node.appendChild(timeLabel(item, 'block-time'));
+        // The Quote button and the time, under the bubble.
+        const row = document.createElement('div');
+        row.className = 'item-actions';
+        row.append(quoteButton(item), timeLabel(item, 'block-time'));
+        node.appendChild(row);
         break;
       }
       case 'assistant':
@@ -638,7 +657,10 @@
     if (!node.firstChild) {
       node.innerHTML =
         '<details class="reasoning" hidden><summary>Thinking</summary><div class="reasoning-body"></div></details><div class="md"></div>';
-      node.appendChild(timeLabel(item, 'block-time'));
+      const row = document.createElement('div');
+      row.className = 'item-actions';
+      row.append(quoteButton(item), timeLabel(item, 'block-time'));
+      node.appendChild(row);
     }
     const details = /** @type {HTMLDetailsElement} */ (node.querySelector('.reasoning'));
     const body = /** @type {HTMLElement} */ (node.querySelector('.reasoning-body'));
@@ -2405,6 +2427,140 @@
     }
   }
 
+  // ---------- Quoted message ----------
+  // A quoted message (whole, or a selected part of it) rides along with the next message: the extension puts
+  // it in front of the question for the model, and the sent bubble shows it above the question.
+
+  /** Why the quote is still in the box (after a slash command, which does not use it). */
+  let quoteNote = '';
+
+  /** Shows the chip above the input box when something is quoted, and keeps it across reloads. */
+  function renderQuoteChip() {
+    ui.quoteBox.innerHTML = '';
+    saveViewState({ quote: quote || undefined });
+    if (!quote) {
+      quoteNote = '';
+      ui.quoteBox.hidden = true;
+      return;
+    }
+    const label = document.createElement('span');
+    label.className = 'quote-label';
+    label.textContent = quote.from === 'user' ? 'Quoted from your message' : 'Quoted from the reply';
+    const text = document.createElement('span');
+    text.className = 'quote-text';
+    const flat = quote.text.replace(/\s+/g, ' ').trim();
+    text.textContent = flat.length > 140 ? flat.slice(0, 139) + '…' : flat;
+    text.title = quote.text;
+    const remove = document.createElement('button');
+    remove.className = 'quote-remove';
+    remove.title = 'Remove the quote';
+    remove.setAttribute('aria-label', 'Remove the quote');
+    remove.textContent = '×';
+    remove.addEventListener('click', () => {
+      quote = null;
+      renderQuoteChip();
+    });
+    ui.quoteBox.append(label, text, remove);
+    if (quoteNote) {
+      const note = document.createElement('span');
+      note.className = 'quote-note';
+      note.textContent = quoteNote;
+      ui.quoteBox.append(note);
+    }
+    ui.quoteBox.hidden = false;
+  }
+
+  /** @param {{text: string, from: 'user' | 'assistant'} | null} q */
+  function setQuote(q) {
+    quote = q;
+    quoteNote = '';
+    renderQuoteChip();
+  }
+
+  /** The quote of a sent message, above its question. @param {{text: string, from: string}} q */
+  function sentQuote(q) {
+    const box = document.createElement('div');
+    box.className = 'sent-quote';
+    const label = document.createElement('div');
+    label.className = 'sent-quote-label';
+    label.textContent = q.from === 'user' ? 'Quoted from your message' : 'Quoted from the reply';
+    const text = document.createElement('div');
+    text.className = 'sent-quote-text';
+    text.textContent = q.text;
+    box.append(label, text);
+    // Long quotes are cut to a few lines; a click opens or closes the rest.
+    if (q.text.length > 240 || q.text.split('\n').length > 4) {
+      box.classList.add('long');
+      box.title = 'Click to show or hide the whole quote';
+      box.addEventListener('click', () => {
+        // Selecting text inside it should not fold it.
+        const sel = window.getSelection();
+        if (sel && !sel.isCollapsed && box.contains(sel.anchorNode)) return;
+        box.classList.toggle('open');
+      });
+    }
+    return box;
+  }
+
+  /**
+   * The part of the selection inside `el`, as the selection would copy it (line breaks kept). A selection
+   * that runs on into other messages is cut at this message's edges.
+   * @param {HTMLElement} el
+   */
+  function selectedTextIn(el) {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return '';
+    const range = sel.getRangeAt(0);
+    if (!range.intersectsNode(el)) return '';
+    const startsIn = el.contains(range.startContainer);
+    const endsIn = el.contains(range.endContainer);
+    if (startsIn && endsIn) return sel.toString();
+    // Selected from before this message to after it: the whole message is meant.
+    if (!startsIn && !endsIn) return '';
+    const part = range.cloneRange();
+    if (!el.contains(part.startContainer)) part.setStart(el, 0);
+    if (!el.contains(part.endContainer)) part.setEnd(el, el.childNodes.length);
+    // Selection.toString keeps the line breaks between paragraphs (Range.toString does not), so the
+    // shortened range is selected: that also shows what was quoted.
+    sel.removeAllRanges();
+    sel.addRange(part);
+    return sel.toString();
+  }
+
+  /** Quotes a message (or the selected part of it) into the input box. @param {any} item */
+  function quoteItem(item) {
+    const entry = [...items.values()].find((e) => e.item === item);
+    if (!entry) return;
+    let from = item.type === 'user' ? 'user' : 'assistant';
+    // A selection inside this message quotes just that part; otherwise the whole message is quoted.
+    const content = /** @type {HTMLElement | null} */ (entry.node.querySelector(item.type === 'user' ? '.bubble' : '.md'));
+    let text = content ? selectedTextIn(content) : '';
+    if (!text) {
+      text = item.text || '';
+      // A message that was only a quote: quoting it quotes that quote again.
+      if (!text.trim() && item.quote && item.quote.text) {
+        text = item.quote.text;
+        from = item.quote.from;
+      }
+    }
+    text = text.trim();
+    if (!text) return;
+    setQuote({ text, from: from === 'user' ? 'user' : 'assistant' });
+    ui.input.focus();
+  }
+
+  /** The Quote button under a message. @param {any} item */
+  function quoteButton(item) {
+    const btn = document.createElement('button');
+    btn.className = 'quote-btn';
+    btn.title = 'Quote this message (or the selected part of it) to ask about it';
+    btn.textContent = 'Quote';
+    // Pressing the button must not clear the text selected in the message.
+    btn.addEventListener('mousedown', (e) => e.preventDefault());
+    btn.addEventListener('click', () => quoteItem(item));
+    return btn;
+  }
+
   ui.attachBtn.addEventListener('click', () => post({ type: 'pickImages' }));
   ui.input.addEventListener('paste', (/** @type {ClipboardEvent} */ e) => {
     const files = [...(e.clipboardData ? e.clipboardData.items : [])]
@@ -2511,11 +2667,20 @@
   function send() {
     const text = ui.input.value.trim();
     // While the agent works the message is queued by the extension and runs afterwards.
-    if (!text && !attachments.length) return;
-    post({ type: 'send', text, images: attachments });
+    // A quote alone can be sent too: the model explains it.
+    if (!text && !attachments.length && !quote) return;
+    // Slash commands make their own prompt and do not use the quote: it stays for the next message.
+    const command = /^\/[a-z][\w-]*(\s|$)/i.test(text);
+    post({ type: 'send', text, images: attachments, quote: (!command && quote) || undefined });
     ui.input.value = '';
     attachments = [];
     renderAttachments();
+    if (command && quote) {
+      quoteNote = 'Not used by the command. It stays here for your next message.';
+      renderQuoteChip();
+    } else {
+      setQuote(null);
+    }
     hideSlashMenu();
     saveViewState({ draft: '' });
     autoResize();
@@ -2720,7 +2885,10 @@
       row.setAttribute('role', 'listitem');
       const text = document.createElement('span');
       text.className = 'queued-text';
-      text.textContent = q.text + (q.images ? `  (+${q.images} image${q.images === 1 ? '' : 's'})` : '');
+      const extras = [];
+      if (q.quoted) extras.push('quote');
+      if (q.images) extras.push(`${q.images} image${q.images === 1 ? '' : 's'}`);
+      text.textContent = q.text ? q.text + (extras.length ? `  (+${extras.join(', ')})` : '') : `(${extras.join(', ')})`;
       text.title = 'Click to edit: moves the message back into the input box';
       // Back into the input box to change it, images included; it is sent (or queued) again from there.
       text.addEventListener('click', () => post({ type: 'editQueued', id: q.id }));
@@ -2757,11 +2925,17 @@
   window.addEventListener('message', (event) => {
     const msg = event.data;
     switch (msg.type) {
-      case 'init':
+      case 'init': {
+        // After a reload the quote in the input box comes back, as the draft does (if the chat is still there).
+        const kept = (vscode.getState() || {}).quote;
         state = msg.state;
         resetItems(msg.items);
+        if (kept && typeof kept.text === 'string' && kept.text && msg.items.length) {
+          setQuote({ text: kept.text, from: kept.from === 'user' ? 'user' : 'assistant' });
+        }
         renderState(); // shows the trust screen or, after it, the setup wizard
         break;
+      }
       case 'openOnboarding':
         showOnboarding(msg.step);
         break;
@@ -2807,6 +2981,7 @@
           if (attachments.length < MAX_IMAGES) attachments.push({ name: img.name, dataUrl: img.dataUrl, thumb: img.thumb });
         }
         renderAttachments();
+        setQuote(msg.quote && typeof msg.quote.text === 'string' ? { text: msg.quote.text, from: msg.quote.from === 'user' ? 'user' : 'assistant' } : null);
         autoResize();
         ui.input.focus();
         break;

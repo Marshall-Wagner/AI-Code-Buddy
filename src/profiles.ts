@@ -5,6 +5,7 @@ import { ModelPrice, parsePrice, usageKey } from './pricing';
 const PROFILES_KEY = 'aiCodeBuddy.profiles';
 const ACTIVE_KEY = 'aiCodeBuddy.activeProfile';
 const LEARNED_KEY = 'aiCodeBuddy.learnedContext';
+const LOADED_KEY = 'aiCodeBuddy.lastLoadedContext';
 const SETUP_KEY = 'aiCodeBuddy.modelSetup';
 const ONBOARDED_KEY = 'aiCodeBuddy.onboarded';
 const SECRET_PREFIX = 'aiCodeBuddy.apiKey.';
@@ -90,9 +91,11 @@ export class ProfileStore {
     await this.state.update(PROFILES_KEY, remaining.length ? remaining : [DEFAULT_PROFILE]);
     await this.secrets.delete(SECRET_PREFIX + id);
     if (this.state.get<string>(ACTIVE_KEY) === id) await this.state.update(ACTIVE_KEY, this.list()[0].id);
-    const learned = { ...this.learnedMap() };
-    for (const key of Object.keys(learned)) if (key.startsWith(`${id}::`)) delete learned[key];
-    await this.state.update(LEARNED_KEY, learned);
+    for (const mapKey of [LEARNED_KEY, LOADED_KEY]) {
+      const map = { ...(this.state.get<Record<string, number>>(mapKey) ?? {}) };
+      for (const key of Object.keys(map)) if (key.startsWith(`${id}::`)) delete map[key];
+      await this.state.update(mapKey, map);
+    }
     const prices = { ...(this.state.get<Record<string, unknown>>(PRICES_KEY) ?? {}) };
     for (const key of Object.keys(prices)) if (key.startsWith(`${id}::`)) delete prices[key];
     await this.state.update(PRICES_KEY, prices);
@@ -159,6 +162,20 @@ export class ProfileStore {
     if (value) map[key] = value;
     else delete map[key];
     await this.state.update(LEARNED_KEY, map);
+  }
+
+  /** The context length LM Studio last had this model loaded with (used while it is not loaded). */
+  lastLoadedContext(profileId: string, model: string): number | undefined {
+    const v = (this.state.get<Record<string, number>>(LOADED_KEY) ?? {})[`${profileId}::${model.toLowerCase()}`];
+    return typeof v === 'number' && v > 0 ? v : undefined;
+  }
+
+  /** Remembers a loaded context length; writes only when it changed. */
+  async rememberLoadedContext(profileId: string, model: string, value: number): Promise<void> {
+    const key = `${profileId}::${model.toLowerCase()}`;
+    const map = this.state.get<Record<string, number>>(LOADED_KEY) ?? {};
+    if (map[key] === value) return;
+    await this.state.update(LOADED_KEY, { ...map, [key]: value });
   }
 
   private learnedMap(): Record<string, number> {
