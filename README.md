@@ -16,9 +16,9 @@ What it does:
 
 ## Install
 
-Download ai-code-buddy-1.3.0.vsix from the Releases page and install it:
+Download ai-code-buddy-1.3.1.vsix from the Releases page and install it:
 
-    codium --install-extension ai-code-buddy-1.3.0.vsix   # or: code --install-extension ...
+    codium --install-extension ai-code-buddy-1.3.1.vsix   # or: code --install-extension ...
 
 Then reload every open window with Developer: Reload Window.
 
@@ -76,7 +76,17 @@ The first LM Studio connection you save replaces the built-in "LM Studio (local)
 
 ### Connection problems
 
-Network failures are retried automatically. Model lists are requested up to three times if the connection drops, is refused or doesn't answer within 10 seconds, and 502, 503 and 504 responses (LM Studio sends these while it loads a model) are retried as well. A chat request is sent again, up to three times, if the connection drops before the server starts answering. Once a reply is streaming, nothing is resent. If the server can't be reached at all, the model list is fetched again in the background after 10 seconds, 30 seconds, one minute and two minutes. When localhost fails, 127.0.0.1 is tried, which gets around a common IPv4/IPv6 problem on Windows.
+Network failures are retried automatically. Model lists are requested up to three times if the connection drops, is refused or doesn't answer within 10 seconds, and 502, 503 and 504 responses (LM Studio sends these while it loads a model) are retried as well. If the server can't be reached at all, the model list is fetched again in the background after 10 seconds, 30 seconds, one minute and two minutes. When localhost fails, 127.0.0.1 is tried, which gets around a common IPv4/IPv6 problem on Windows.
+
+A chat request has no time limit once it's connected, because a server can take a long time before it starts answering: when it loads a model, reads a long prompt, or works on requests from other windows or other users first. Several requests to the same LM Studio model at once are fine; each one waits its turn, or LM Studio answers them side by side if parallel requests are turned on there. While nothing has arrived yet, the reply shows how long it has waited. Only the connection itself has to open within 30 seconds, and a request is given up if nothing at all arrives for 30 minutes.
+
+A chat request is sent again, up to six times with waits of about 1, 2, 4, 8 and 16 seconds, when:
+
+- the connection fails before the reply starts (refused, reset, closed, or not opened in time)
+- the server or a proxy in front of it is busy or fails (HTTP 429, 500, 502, 503, 504 and 520 to 524), or says the model is still loading
+- the reply breaks off in the middle, because the connection closes or LM Studio stops the model while it answers ("server is shutting down"). What arrived of that reply is dropped, a notice says so, and the reply starts over. This happens at most twice per reply.
+
+If LM Studio splits a model's context between parallel requests, so that each request gets only part of it, the notice about the smaller context limit says so.
 
 Retries and errors are logged under Output > AI Code Buddy. In the setup wizard, a model list that failed to load has a "Try again" link.
 

@@ -23,7 +23,17 @@ const { Agent } = require('../agent/agent') as typeof import('../agent/agent');
 const { ProfileStore } = require('../profiles') as typeof import('../profiles');
 const { DiffPreview } = require('../diffPreview') as typeof import('../diffPreview');
 
-type Reply = { text?: string; reasoning?: string; tools?: Array<{ name: string; args: unknown }> } | { error: string; status?: number };
+type Reply =
+  | {
+      text?: string;
+      reasoning?: string;
+      tools?: Array<{ name: string; args: unknown }>;
+      /** The connection closes after the text, before the end of the reply. */
+      breakOff?: boolean;
+      /** Nothing is sent for this long first (a request waiting in the server's queue). */
+      delayMs?: number;
+    }
+  | { error: string; status?: number };
 /** Simulates DeepSeek: with tools, every assistant message must carry reasoning_content. */
 let requireReasoning = false;
 
@@ -81,6 +91,12 @@ before(async () => {
       await beforeReply?.();
       const reply = script.shift() ?? { text: 'done' };
       if ('error' in reply) return send(reply.status ?? 400, { error: { message: reply.error } });
+      if (reply.delayMs) await new Promise((r) => setTimeout(r, reply.delayMs));
+      if (reply.breakOff) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: reply.text ?? '' } }] })}\n\n`);
+        return void setTimeout(() => req.socket.destroy(), 30);
+      }
       const chunks: unknown[] = [];
       if (reply.reasoning) chunks.push({ choices: [{ delta: { reasoning_content: reply.reasoning } }] });
       if (reply.text) chunks.push({ choices: [{ delta: { content: reply.text } }] });
@@ -164,6 +180,7 @@ async function makeAgent(
     historyDir: opts.historyDir,
     isLocalServer: opts.cloud ? () => false : undefined,
     commandExitGraceMs: opts.commandExitGraceMs,
+    chatClientOptions: { retryDelayMs: 10, waitingIntervalMs: 200 },
   });
   agent.connectView((m) => posted.push(m), () => true);
   await agent.refreshModels();
@@ -2222,6 +2239,27 @@ test('"Continue while running" lets the task go on while the command keeps runni
   assert.ok(pid && isAlive(pid));
   await stopBackgroundCommands();
   await within(10_000, () => !isAlive(pid), 'the program to stop');
+  agent.dispose();
+});
+
+test('a reply that breaks off is asked for again: the broken reply goes, a notice says why, the new reply follows; a slow reply shows the time waited', async () => {
+  const { agent, posted, logs } = await makeAgent();
+  script = [{ text: 'Half of an ans', breakOff: true }, { text: 'The whole answer.', delayMs: 700 }];
+  await agent.send('Explain it');
+
+  const added = posted.filter((m) => m.type === 'item/add').map((m) => m.item);
+  const replies = added.filter((i) => i.type === 'assistant');
+  assert.equal(replies.length, 2, 'a fresh reply after the notice');
+  assert.ok(posted.some((m) => m.type === 'item/remove' && m.id === replies[0].id), 'the broken reply is removed');
+  const order = added.filter((i) => i.type !== 'user').map((i) => i.type);
+  assert.deepEqual(order, ['assistant', 'notice', 'assistant'], 'notice, then the new reply');
+  assert.match(notices(posted).join('\n'), /The reply from Test broke off \(The connection closed in the middle of the reply\), so what arrived of it is dropped\. Asking again \(try 2 of 6\)/);
+  assert.ok(posted.some((m) => m.type === 'item/update' && m.id === replies[1].id && m.patch.text === 'The whole answer.'));
+  // While nothing had arrived, the reply showed how long it had waited.
+  assert.ok(posted.some((m) => m.type === 'item/update' && m.id === replies[1].id && typeof m.patch.waiting === 'number'));
+  assert.ok(logs.some((l) => /^\[network\] reply from Test broke off/.test(l)), logs.join('\n'));
+  // The model got the conversation once: no broken half in it.
+  assert.doesNotMatch(JSON.stringify(chatRequests.at(-1).messages), /Half of an ans/);
   agent.dispose();
 });
 

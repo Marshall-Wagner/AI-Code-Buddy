@@ -5,7 +5,7 @@ import * as fs from 'fs/promises';
 import { existsSync } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { ChatClient, ChatResult } from '../api/client';
+import { ChatClient, ChatClientOptions, ChatResult } from '../api/client';
 import {
   chatTitle,
   ChatExportMeta,
@@ -387,6 +387,8 @@ export class Agent implements vscode.Disposable {
   private resumeLoopGuard?: LoopGuard;
   /** How long a command's output may stay open after its shell ended (shorter in tests). */
   private readonly commandExitGraceMs?: number;
+  /** Waits of the chat client before asking again (shorter in tests). */
+  private readonly chatClientOptions: ChatClientOptions;
   /** Programs started with start_process; they keep running across tasks until stopped or the window closes. */
   private readonly processes = new ProcessManager(() => void this.postState());
 
@@ -407,11 +409,13 @@ export class Agent implements vscode.Disposable {
       historyDir?: string;
       isLocalServer?: (profile: ProviderProfile) => boolean;
       commandExitGraceMs?: number;
+      chatClientOptions?: ChatClientOptions;
     } = {},
   ) {
     // The PATH guard reads the Windows registry and rules are read from the home folder; tests inject fakes.
     this.pathIO = options.pathGuardIO ?? (process.platform === 'win32' ? windowsPathIO : undefined);
     this.commandExitGraceMs = options.commandExitGraceMs;
+    this.chatClientOptions = options.chatClientOptions ?? {};
     this.windowMode = getSettings().mode;
     this.homeDir = options.homeDir ?? os.homedir();
     // Tests run their fake "cloud" server on this computer.
@@ -1083,7 +1087,7 @@ export class Agent implements vscode.Disposable {
     const cacheKey = `${profile.id}|${ep.kind}|${ep.apiBase}|${key ?? ''}|${profile.sendReasoning ? 1 : 0}`;
     let c = this.clients.get(cacheKey);
     if (!c) {
-      c = new ChatClient(ep, { sendReasoning: profile.sendReasoning });
+      c = new ChatClient(ep, { ...this.chatClientOptions, sendReasoning: profile.sendReasoning });
       this.clients.set(cacheKey, c);
     }
     return c;
@@ -1662,7 +1666,14 @@ export class Agent implements vscode.Disposable {
       const historyLength = this.history.length;
       const messages: ChatMessage[] = [{ role: 'system', content: system }, ...this.history];
 
-      const reply = this.addItem<UiAssistant>({ type: 'assistant', text: '', reasoning: '', streaming: true });
+      let reply = this.addItem<UiAssistant>({ type: 'assistant', text: '', reasoning: '', streaming: true });
+      // After a retry the reply starts over below the notice about it, so the chat reads in order.
+      const freshReply = () => {
+        this.removeItem(reply.id);
+        reply = this.addItem<UiAssistant>({ type: 'assistant', text: '', reasoning: '', streaming: true });
+      };
+      const waitText = (ms: number) => (ms >= 1000 ? ` in ${Math.round(ms / 1000)}s` : '');
+      let loggedWait = 0;
       let result: ChatResult;
       try {
         result = await client.chat({
@@ -1676,7 +1687,25 @@ export class Agent implements vscode.Disposable {
           onReasoning: (d) => this.appendItem(reply.id, 'reasoning', d),
           onRetry: (info) => {
             this.logRetry(`request to ${profile.name}`, info);
-            this.addNotice('info', `The connection to ${profile.name} dropped (${info.error}). Trying again (${info.attempt + 1} of ${info.attempts})…`);
+            this.addNotice('info', `${profile.name} did not answer (${info.error}). Asking again${waitText(info.delayMs)} (try ${info.attempt + 1} of ${info.attempts})…`);
+            freshReply();
+          },
+          onRestart: (info) => {
+            this.logRetry(`reply from ${profile.name} broke off`, info);
+            this.addNotice(
+              'info',
+              `The reply from ${profile.name} broke off (${info.error}), so what arrived of it is dropped. Asking again${waitText(info.delayMs)} (try ${info.attempt + 1} of ${info.attempts})…`,
+            );
+            freshReply();
+          },
+          // Shown in the empty reply: the request may wait behind others, or the server reads a long prompt.
+          onWaiting: (ms) => {
+            this.updateItem(reply.id, { waiting: Math.round(ms / 1000) });
+            const minutes = Math.floor(ms / 60_000);
+            if (minutes >= 1 && minutes > loggedWait && (minutes === 1 || minutes % 5 === 0)) {
+              loggedWait = minutes;
+              this.log.appendLine(`[network] ${profile.name}: no reply yet after ${minutes} min (the server may be busy with other requests or reading a long prompt).`);
+            }
           },
         });
       } catch (e) {
@@ -1712,7 +1741,7 @@ export class Agent implements vscode.Disposable {
           content = parsed.rest;
         }
       }
-      if (content || reasoning) this.updateItem(reply.id, { text: content, reasoning, streaming: false });
+      if (content || reasoning) this.updateItem(reply.id, { text: content, reasoning, streaming: false, waiting: undefined });
       else this.removeItem(reply.id);
 
       // Reasoning stays in the history only for servers that require it back (DeepSeek, Z.ai); it costs context.
@@ -2841,6 +2870,7 @@ export class Agent implements vscode.Disposable {
               maxTokens,
               signal,
               onRetry: (info) => this.logRetry(`summary request to ${profile.name}`, info),
+              onRestart: (info) => this.logRetry(`summary from ${profile.name} broke off`, info),
             });
             this.recordUsage(profile, model, r, estimateTextTokens(system) + estimateTextTokens(user));
             return splitReasoning(r.content).content;
@@ -2921,6 +2951,7 @@ export class Agent implements vscode.Disposable {
         maxTokens,
         signal,
         onRetry: (info) => this.logRetry(`summary request to ${profile.name}`, info),
+        onRestart: (info) => this.logRetry(`summary from ${profile.name} broke off`, info),
       });
       this.recordUsage(profile, profile.model!, r, this.estimatePrompt(s) + estimateTextTokens(instruction));
       const text = splitReasoning(r.content).content.trim();
@@ -2945,10 +2976,19 @@ export class Agent implements vscode.Disposable {
       await this.profiles.setLearnedContext(profile.id, profile.model, limit);
       this.contextInfo = this.computeContextInfo();
       this.postUsage();
+      // LM Studio can split a loaded model's context between requests it runs at the same time.
+      const loaded = profile.kind === 'lmstudio' ? this.modelInfo(profile)?.loadedContext : undefined;
+      const share = loaded && loaded > limit ? loaded / limit : 0;
+      const parallel = share >= 1.9 && Math.abs(share - Math.round(share)) < 0.05 ? Math.round(share) : 0;
+      const hint = parallel
+        ? ` LM Studio seems to share the model's ${formatTokens(loaded!)} context between ${parallel} requests at a time (its parallel requests setting), so each gets ${formatTokens(limit)}. ` +
+          'To give one conversation the whole context, lower that setting in LM Studio or load the model with a larger context.'
+        : '';
+      if (hint) this.log.appendLine(`[context] ${profile.name}: the loaded context ${loaded} looks split between ${parallel} parallel requests (${limit} each).`);
       if (announce) {
         this.addNotice(
           'warning',
-          `The server reports a context limit of ${formatTokens(limit)} tokens (${formatTokens(current)} was assumed). Compacting and retrying…`,
+          `The server reports a context limit of ${formatTokens(limit)} tokens (${formatTokens(current)} was assumed). Compacting and retrying…${hint}`,
         );
       }
     } else if (announce) {

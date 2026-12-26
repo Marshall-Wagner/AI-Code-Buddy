@@ -674,7 +674,20 @@
       /** @type {HTMLElement} */ (details.querySelector('summary')).textContent = item.streaming && !item.text ? 'Thinking…' : 'Thoughts';
     }
     md.innerHTML = renderMarkdown(item.text) + (item.streaming ? '<span class="cursor"></span>' : '');
+    // Nothing of the reply yet after a while: the server may be busy with other requests, reading a long
+    // prompt or loading the model. Saying so keeps it from looking stuck.
+    if (item.streaming && !item.text && !item.reasoning && item.waiting >= 10) {
+      const wait = document.createElement('div');
+      wait.className = 'reply-wait';
+      wait.textContent = `Waiting for the server: ${waitDuration(item.waiting)}. It may be busy with another request, reading a long prompt or loading the model.`;
+      md.appendChild(wait);
+    }
     node.classList.toggle('streaming', !!item.streaming);
+  }
+
+  /** "45s", "2 min 5s". @param {number} seconds */
+  function waitDuration(seconds) {
+    return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)} min ${seconds % 60}s`;
   }
 
   /** Tools that run a command: their cards show it as plain text, its live output, and Stop / Continue buttons. */

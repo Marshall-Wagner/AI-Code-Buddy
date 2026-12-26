@@ -533,6 +533,12 @@ button.danger-btn {
   margin-top: 4px;
 }
 
+.reply-wait {
+  margin-top: 4px;
+  font-size: 12px;
+  opacity: 0.7;
+}
+
 .cursor {
   display: inline-block;
   width: 0.5em;

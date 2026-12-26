@@ -60,11 +60,43 @@ export function rewriteLocalhost(url: string, force = preferLoopbackIp): string 
   return m ? `${m[1]}127.0.0.1${url.slice(m[0].length)}` : url;
 }
 
-function isLocalhost(url: string): boolean {
+/** Remembers that 127.0.0.1 works where localhost did not (see rewriteLocalhost). */
+export function preferLoopback(): void {
+  preferLoopbackIp = true;
+}
+
+export function isLocalhost(url: string): boolean {
   return /^https?:\/\/localhost(?=[:/]|$)/i.test(url);
 }
 
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+/**
+ * HTTP statuses worth asking again for: a time-out or rate limit, the server failing or busy (503 while a model
+ * loads), and a proxy or tunnel in front of it that could not reach it or gave up waiting (502, 504, 520-524).
+ */
+export function isRetryableStatus(status: number): boolean {
+  return status === 408 || status === 429 || status === 500 || status === 502 || status === 503 || status === 504 || (status >= 520 && status <= 524) || status === 529;
+}
+
+/**
+ * Server messages that mean "not now" rather than "never": LM Studio unloading or reloading the model during a
+ * reply ("server is shutting down"), a model still loading, a busy or overloaded server.
+ */
+export function isUnavailableMessage(text: string): boolean {
+  return /server is shutting down|unavailable_error|model (?:is )?(?:not (?:yet )?loaded|unloaded|(?:still |currently )?loading|being loaded)|(?:was|has been) unloaded|no (?:free |available )?slots?(?: available)?|server (?:is )?(?:busy|overloaded)|\boverloaded\b|temporarily unavailable|try again later/i.test(
+    text,
+  );
+}
+
+/** How long a Retry-After header asks to wait (seconds or a date), at most a minute. */
+export function retryAfterMs(value: string | string[] | undefined | null): number | undefined {
+  const v = Array.isArray(value) ? value[0] : value;
+  if (!v) return undefined;
+  const seconds = Number(v);
+  const ms = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(v) - Date.now();
+  return Number.isFinite(ms) && ms >= 0 ? Math.min(ms, 60_000) : undefined;
+}
+
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(signal.reason ?? new Error('Aborted'));
     const onAbort = () => {

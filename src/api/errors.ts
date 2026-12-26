@@ -1,5 +1,5 @@
 import { ProviderKind } from '../types';
-import { networkErrorCode } from './http';
+import { isUnavailableMessage, networkErrorCode } from './http';
 
 export class ApiError extends Error {
   constructor(message: string, readonly status?: number, readonly body?: string) {
@@ -129,6 +129,26 @@ export function friendlyError(err: unknown, where?: { kind: ProviderKind; baseUr
   const local = where ? isLocalUrl(url) : true;
   const lan = where ? !local && isLanUrl(url) : false;
   const lmStudio = where?.kind === 'lmstudio';
+  const name = (err as Error | undefined)?.name;
+  const logHint = lmStudio ? " Check LM Studio's log (Developer tab)." : " Check the server's log.";
+  if (name === 'IdleTimeoutError') {
+    return `Nothing came from ${url} for ${Math.round(((err as { timeoutMs?: number }).timeoutMs ?? 0) / 60_000)} minutes, so the request was given up. The server may be stuck.${logHint}`;
+  }
+  if (name === 'IncompleteReplyError') {
+    return `The connection to ${url} closed in the middle of the reply, also when asked again.${local ? '' : ' If a proxy or tunnel is in between, check its time limits.'}${logHint}`;
+  }
+  if (err instanceof ApiError && err.status && [502, 504, 520, 521, 522, 523, 524].includes(err.status) && !local) {
+    return (
+      `${err.message.split('\n', 1)[0]}\nThe proxy or tunnel in front of the server could not reach it or gave up waiting for the reply, also when asked again. ` +
+      'If it gives up after a fixed time, raise that time limit (for example proxy_read_timeout in nginx), or connect to the server directly on your network.'
+    );
+  }
+  if (err instanceof ApiError && isUnavailableMessage(`${err.message}\n${err.body ?? ''}`)) {
+    return lmStudio || /shutting down|engine protocol/i.test(err.message)
+      ? `${err.message.split('\n', 1)[0]}\nLM Studio stopped or reloaded the model while it was answering, and it was still not available when asked again. ` +
+          'That happens when the model is unloaded (after being idle, when another window or app loads a different model, or when its settings change). Load the model again in LM Studio and send the message again.'
+      : `${err.message.split('\n', 1)[0]}\nThe server was busy or still loading the model, also when asked again. Wait a moment and send the message again.`;
+  }
   if (code === 'ECONNREFUSED') {
     if (lmStudio && local) {
       return `Cannot connect to ${url} (connection refused). Start the server in LM Studio (Developer tab → Start Server) and check the port. If LM Studio runs on another computer, use that computer's IP address instead of localhost.`;

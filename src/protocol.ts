@@ -66,6 +66,8 @@ export interface UiAssistant {
   text: string;
   reasoning: string;
   streaming: boolean;
+  /** Seconds waited so far with none of the reply arrived (the server is busy, reads a long prompt, or loads the model). */
+  waiting?: number;
 }
 export interface UiTool {
   id: string;
