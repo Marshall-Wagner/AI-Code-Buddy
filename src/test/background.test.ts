@@ -3,8 +3,8 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as net from 'node:net';
-import * as os from 'node:os';
 import * as path from 'node:path';
+import { tempDir } from './tempDirs';
 import { AddressInfo } from 'node:net';
 import {
   clipMiddle,
@@ -46,7 +46,7 @@ let n = 0;
 setInterval(() => console.log('tick ' + ++n), 400);
 `;
 
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acb-processes-'));
+const dir = tempDir('acb-processes-');
 const app = path.join(dir, 'app.js');
 fs.writeFileSync(app, APP);
 const cmd = (port: number, mode = 'text') => `node "${app}" ${port} ${mode}`;
@@ -242,4 +242,78 @@ test('while it starts: Stop stops it, Continue goes on without waiting, a stoppe
 
   await m.stopAll();
   assert.deepEqual(m.running(), []);
+});
+
+test('watchdog: what it is told, and on Windows only processes that are still the ones started (a reused number is left alone)', () => {
+  const { applyLine, windowsTargets } = require('../agent/watchdog') as typeof import('../agent/watchdog');
+  const watched = new Map<number, { startedAt: number; group: boolean }>();
+  applyLine('+100 1000000 1', watched);
+  applyLine('+200 1000000 0', watched);
+  applyLine('-200', watched);
+  applyLine('not a line it knows', watched);
+  assert.deepEqual([...watched.keys()], [100]);
+  const t = 1_000_000;
+  const running = [
+    { pid: 100, ppid: 1, created: t + 20, name: 'pwsh.exe' },
+    { pid: 101, ppid: 100, created: t + 300, name: 'node.exe' },
+    { pid: 102, ppid: 101, created: t + 400, name: 'node.exe' },
+    { pid: 7, ppid: 1, created: t - 60_000, name: 'other.exe' },
+  ];
+  assert.deepEqual(windowsTargets(running, watched).sort(), [100, 101, 102]);
+  // The shell ended, and later another program got its number: that one and what it started stay.
+  const reused = [
+    { pid: 100, ppid: 1, created: t + 120_000, name: 'someone-else.exe' },
+    { pid: 103, ppid: 100, created: t + 121_000, name: 'started-by-someone-else.exe' },
+    { pid: 101, ppid: 100, created: t + 300, name: 'node.exe' },
+  ];
+  assert.deepEqual(windowsTargets(reused, watched), [101]);
+  applyLine('clear', watched);
+  assert.equal(watched.size, 0);
+});
+
+test('VSCodium ending the extension host without shutting the extension down: the watchdog stops the programs it started', { timeout: 90_000 }, async () => {
+  const { execFileSync, spawn } = require('node:child_process') as typeof import('node:child_process');
+  // A shell starts A, which starts B; both keep running (like npm starting a dev server).
+  const tree = path.join(dir, 'tree.js');
+  fs.writeFileSync(
+    tree,
+    "const { spawn } = require('child_process'); process.stdout.on('error', () => {}); console.log('PID ' + process.argv[2] + ' ' + process.pid);" +
+      " if (process.argv[2] === 'A') spawn(process.execPath, [__filename, 'B'], { stdio: 'inherit' }); setInterval(() => {}, 1e9);",
+  );
+  // A stand-in for the extension host: starts them as a background process, then just waits.
+  const host = path.join(dir, 'host.js');
+  fs.writeFileSync(
+    host,
+    [
+      `const { ProcessManager } = require(${JSON.stringify(path.join(__dirname, '..', 'agent', 'backgroundProcesses.js'))});`,
+      'const m = new ProcessManager();',
+      `m.start({ name: 'tree', command: ${JSON.stringify(`node "${tree}" A`)}, cwd: ${JSON.stringify(dir)}, shell: '', waitFor: /PID B \\d+/, timeoutMs: 30000, maxChars: 10000, signal: new AbortController().signal })`,
+      "  .then(() => console.log('READY ' + m.outputOf('tree').text.replace(/\\s+/g, ' ')), (e) => console.log('FAILED ' + e.message));",
+      'setInterval(() => {}, 1e9);',
+    ].join('\n'),
+  );
+  const child = spawn(process.execPath, [host], { stdio: ['ignore', 'pipe', 'inherit'] });
+  let out = '';
+  child.stdout!.on('data', (b: Buffer) => (out += b.toString()));
+  await within(40_000, () => /READY|FAILED/.test(out), 'the programs to start');
+  assert.match(out, /READY/);
+  const pids = [...out.matchAll(/PID [AB] (\d+)/g)].map((m) => Number(m[1]));
+  assert.equal(pids.length, 2, out);
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  assert.ok(pids.every(alive));
+  // Ended at once, without deactivate: as when VSCodium crashes or ends a stuck extension host.
+  if (process.platform === 'win32') execFileSync(path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe'), ['/F', '/PID', String(child.pid)], { stdio: 'ignore' });
+  else child.kill('SIGKILL');
+  try {
+    await within(30_000, () => pids.every((p) => !alive(p)), 'the watchdog to stop the programs');
+  } finally {
+    for (const p of pids) if (alive(p)) process.kill(p);
+  }
 });

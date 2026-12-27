@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { tempDir } from './tempDirs';
 import Module from 'node:module';
 import { AddressInfo } from 'node:net';
 import * as mock from './vscodeMock';
@@ -153,7 +154,7 @@ beforeEach(() => {
   usageExtra = {};
   beforeReply = undefined;
   lmNative = undefined;
-  workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-test-'));
+  workdir = tempDir('local-agent-test-');
   mock.workspace.workspaceFolders = [{ uri: mock.Uri.file(workdir) }];
   for (const k of Object.keys(mock.settings)) delete mock.settings[k];
   for (const k of Object.keys(mock.workspaceSettings)) delete mock.workspaceSettings[k];
@@ -166,7 +167,7 @@ beforeEach(() => {
   mock.settings['aiCodeBuddy.smallContextMode'] = 'off'; // baseline behaviour; small-context tests turn it on
   mock.documentHooks.onOpen = undefined;
   mock.workspace.isTrusted = true;
-  homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-home-')); // never the real ~/.ai-code-buddy
+  homeDir = tempDir('local-agent-home-'); // never the real ~/.ai-code-buddy
 });
 
 /** PATH guard IO that never touches the real registry. */
@@ -564,9 +565,9 @@ test('fetch_url: auto-approved for public sites, always asks for local-network a
 });
 
 test('chat history: saved after each reply, reopened with its workspace, deleted; edits from another window are kept as a copy', async () => {
-  const historyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-hist-'));
+  const historyDir = tempDir('local-agent-hist-');
   mock.settings['aiCodeBuddy.autoSaveChat'] = true;
-  mock.settings['aiCodeBuddy.chatSaveFolder'] = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-chats-'));
+  mock.settings['aiCodeBuddy.chatSaveFolder'] = tempDir('local-agent-chats-');
   const { agent, posted, workspaceState } = await makeAgent(undefined, {}, quietPathIO, { historyDir });
   script = [{ text: 'First answer.' }];
   await agent.send('Explain the build');
@@ -607,7 +608,7 @@ test('chat history: saved after each reply, reopened with its workspace, deleted
   assert.equal(list.entries[0].messages, 2);
 
   // Opened in a window with another folder: a notice offers to open the chat's own workspace.
-  const otherDir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-other-'));
+  const otherDir = tempDir('local-agent-other-');
   const second = list.entries[1];
   mock.workspace.workspaceFolders = [{ uri: mock.Uri.file(otherDir) }];
   posted.length = 0;
@@ -665,13 +666,13 @@ test('chat history: saved after each reply, reopened with its workspace, deleted
 });
 
 test('history: a chat keeps its own workspace, a deleted chat stays deleted, and slash commands are titled as typed', async () => {
-  const historyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-hist-'));
+  const historyDir = tempDir('local-agent-hist-');
   const workspaceState = new mock.MemoryMemento();
   const { agent, posted } = await makeAgent(undefined, {}, quietPathIO, { historyDir, workspaceState });
   script = [{ text: 'Planned.' }];
   await agent.send('Plan the work');
   // Continued after the window switched to another folder: still filed under the first one.
-  const otherDir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-other-'));
+  const otherDir = tempDir('local-agent-other-');
   mock.workspace.workspaceFolders = [{ uri: mock.Uri.file(otherDir) }];
   script = [{ text: 'More.' }];
   await agent.send('Continue');
@@ -809,7 +810,7 @@ test('messages sent while the agent works reach it after the current step; slash
 });
 
 test('encrypted history with a passphrase: locked after a restart, unlocked by the passphrase or a remembered key, turned off again', async () => {
-  const historyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-hist-'));
+  const historyDir = tempDir('local-agent-hist-');
   const workspaceState = new mock.MemoryMemento();
   const secrets = new mock.MemorySecrets();
   const opts = { historyDir, workspaceState, secrets };
@@ -881,7 +882,7 @@ test('encrypted history with a passphrase: locked after a restart, unlocked by t
 });
 
 test('encryption review fixes: Cancel cancels, unlocking keeps the stored chat, turning off never strands a chat', async () => {
-  const historyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-hist-'));
+  const historyDir = tempDir('local-agent-hist-');
   const workspaceState = new mock.MemoryMemento();
   const secrets = new mock.MemorySecrets();
   const opts = { historyDir, workspaceState, secrets };
@@ -943,7 +944,7 @@ test('encryption review fixes: Cancel cancels, unlocking keeps the stored chat, 
 });
 
 test('history review fixes: a failed save is retried before the chat is replaced; a chat file with an old key becomes a new chat', async () => {
-  const historyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-hist-'));
+  const historyDir = tempDir('local-agent-hist-');
   const { agent, posted } = await makeAgent(undefined, {}, quietPathIO, { historyDir });
   script = [{ text: 'One.' }];
   await agent.send('First message');
@@ -964,7 +965,7 @@ test('history review fixes: a failed save is retried before the chat is replaced
   // Encrypted history where this chat's file was left with another (older) key.
   const { createEncryption } = require('../historyCrypto') as typeof import('../historyCrypto');
   const secrets = new mock.MemorySecrets();
-  const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-hist-'));
+  const dir2 = tempDir('local-agent-hist-');
   const enc = await makeAgent(undefined, {}, quietPathIO, { historyDir: dir2, secrets });
   mock.answers.input.push('correct horse battery', 'correct horse battery');
   mock.answers.message.push('Ask each time');
@@ -985,7 +986,7 @@ test('history review fixes: a failed save is retried before the chat is replaced
 });
 
 test('queue review fixes: opening another chat clears it, items without a turn do not stall it, /new keeps the rest, edits keep images', async () => {
-  const historyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-hist-'));
+  const historyDir = tempDir('local-agent-hist-');
   mock.settings['aiCodeBuddy.autoApprove.fileEdits'] = false;
   const { agent, posted } = await makeAgent(undefined, {}, quietPathIO, { historyDir });
   const lastState = () => posted.filter((m) => m.type === 'state').at(-1).state;
@@ -1241,7 +1242,7 @@ test('cost: prices from the provider\'s model list, overridden by typed prices; 
 
 test('cost: kept with the chat across reloads and in the history list; a new task starts at zero', async () => {
   modelExtra = { pricing: { prompt: '0.000002', completion: '0.00001' } };
-  const historyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-hist-'));
+  const historyDir = tempDir('local-agent-hist-');
   const workspaceState = new mock.MemoryMemento();
   const globalState = new mock.MemoryMemento();
   const { agent, posted } = await makeAgent(undefined, {}, quietPathIO, { cloud: true, historyDir, workspaceState, globalState });
@@ -1264,7 +1265,7 @@ test('cost: kept with the chat across reloads and in the history list; a new tas
 });
 
 test('cost in other currencies: prices typed in yuan, shown in yuan or converted with the user\'s rate', async () => {
-  const historyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-hist-'));
+  const historyDir = tempDir('local-agent-hist-');
   const { agent, posted, profiles } = await makeAgent(undefined, {}, quietPathIO, { cloud: true, historyDir });
   script = [{ text: 'one' }];
   await agent.send('First');
@@ -2168,7 +2169,7 @@ test('long chats: older tool cards are shortened in memory and in the view, whil
   let version = 0;
   beforeReply = () => fs.writeFileSync(path.join(workdir, 'big.txt'), `${lines}\nversion ${++version}`); // not a loop
   mock.settings['aiCodeBuddy.maxToolSteps'] = 0;
-  const historyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-hist-'));
+  const historyDir = tempDir('local-agent-hist-');
   const { agent, posted, workspaceState } = await makeAgent(1_000_000, {}, quietPathIO, { historyDir });
   const read = { tools: [{ name: 'read_file', args: { path: 'big.txt' } }] };
   script = [...Array.from({ length: 105 }, () => read), { text: 'Done.' }];
@@ -2335,10 +2336,56 @@ test('VS Code closing the extension in the middle of a command stops the program
   agent.dispose();
 });
 
+test('a file changed while its edit waits for approval is not overwritten; the model is told to read it again', async () => {
+  mock.settings['aiCodeBuddy.autoApprove.fileEdits'] = false;
+  const notes = path.join(workdir, 'notes.txt');
+  const fresh = path.join(workdir, 'fresh.txt');
+  fs.writeFileSync(notes, 'one\ntwo\n');
+  const { agent, posted } = await makeAgent();
+  script = [
+    { tools: [{ name: 'replace_in_file', args: { path: 'notes.txt', old_text: 'two', new_text: 'TWO' } }] },
+    { tools: [{ name: 'write_file', args: { path: 'fresh.txt', content: 'from the agent' } }] },
+    { tools: [{ name: 'replace_in_file', args: { path: 'notes.txt', old_text: 'two', new_text: 'TWO' } }] },
+    { text: 'Done.' },
+  ];
+  const done = agent.send('Edit the notes');
+  // Where to look for the next approval: after the update that took the last approved card out of approval.
+  let searchFrom = 0;
+  const approve = async (change: () => void) => {
+    const id = await waitForApproval(posted, searchFrom);
+    assert.ok(id, 'an approval is asked for');
+    change();
+    const at = posted.length;
+    agent.resolveApproval(id!, true);
+    searchFrom = await within(
+      5_000,
+      () => {
+        const i = posted.findIndex((m, j) => j >= at && m.type === 'item/update' && m.id === id && m.patch.status && m.patch.status !== 'approval');
+        return i >= 0 ? i + 1 : undefined;
+      },
+      'the card to move on',
+    );
+  };
+  // The user types in the file while the approval is open; another program creates the new file.
+  await approve(() => fs.writeFileSync(notes, 'one\ntwo\nthree, typed by the user\n'));
+  await approve(() => fs.writeFileSync(fresh, 'made by the user'));
+  // Unchanged during its approval: written.
+  await approve(() => undefined);
+  await done;
+
+  assert.equal(fs.readFileSync(notes, 'utf8'), 'one\nTWO\nthree, typed by the user\n', "the user's line stays, the last edit was made on it");
+  assert.equal(fs.readFileSync(fresh, 'utf8'), 'made by the user');
+  const results = chatRequests.at(-1).messages.filter((m: any) => m.role === 'tool').map((m: any) => String(m.content));
+  assert.match(results[0], /notes\.txt was changed while this change waited for approval .*nothing was written/);
+  assert.match(results[1], /fresh\.txt was created while this change waited for approval/);
+  assert.match(results[2], /^Edited notes\.txt/);
+  agent.dispose();
+});
+
 test('paths: a workspace opened through a junction holds its files, new ones too; a link in it that points outside is outside', () => {
   const { isInside } = require('../agent/tools') as typeof import('../agent/tools');
-  const real = fs.mkdtempSync(path.join(os.tmpdir(), 'acb-real-'));
-  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'acb-outside-'));
+  const real = tempDir('acb-real-');
+  const outside = tempDir('acb-outside-');
   const link = `${real}-link`;
   try {
     fs.mkdirSync(path.join(real, 'src'));

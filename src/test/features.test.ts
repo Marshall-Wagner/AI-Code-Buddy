@@ -5,8 +5,8 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
-import * as os from 'node:os';
 import * as path from 'node:path';
+import { tempDir } from './tempDirs';
 import { AddressInfo } from 'node:net';
 import { analyzeRemoteChange, remoteChange, parseGitPushPolicy } from '../agent/gitGuard';
 import { checkWebUrl, decodeEntities, fetchWebPage, htmlToText, isPrivateAddress, isPrivateHost, isPrivateTarget } from '../agent/webFetch';
@@ -237,7 +237,7 @@ test('fetchWebPage follows redirects, converts HTML, passes JSON through and ref
 });
 
 test('history store: save, list newest first, load, prune, delete, and pending opens', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-history-'));
+  const dir = tempDir('local-agent-history-');
   const store = new HistoryStore(dir);
   assert.deepEqual(await store.list(), []);
   const meta = (id: string, updated: number): HistoryMeta => ({ version: 1, id, title: `Chat ${id}`, created: updated, updated, messages: 1 });
@@ -270,7 +270,7 @@ test('history store: save, list newest first, load, prune, delete, and pending o
 });
 
 test('history store: two windows saving the same chat at once cannot both win', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-history-'));
+  const dir = tempDir('local-agent-history-');
   const store = new HistoryStore(dir);
   const meta = (updated: number, who: string): HistoryMeta => ({ version: 1, id: 'x', title: who, created: 1, updated, messages: 1 });
   await store.save(meta(100, 'start'), { n: 'start' });
@@ -328,7 +328,7 @@ test('history encryption: the passphrase unlocks the key, wrong ones and tamperi
 });
 
 test('encrypted history store: nothing readable on disk, locked without the key, converts both ways', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-history-'));
+  const dir = tempDir('local-agent-history-');
   const store = new HistoryStore(dir);
   const meta = (id: string, title: string): HistoryMeta => ({ version: 1, id, title, created: 1, updated: 1, messages: 1 });
   await store.save(meta('plain1', 'Before encryption'), { secret: 'plain data' });
@@ -385,7 +385,7 @@ test('encrypted history store: nothing readable on disk, locked without the key,
 });
 
 test('history store: a chat that cannot be rewritten is reported, and the rest is converted', { skip: process.platform !== 'win32' && 'read-only files block a rename only on Windows' }, async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-history-'));
+  const dir = tempDir('local-agent-history-');
   const store = new HistoryStore(dir);
   const meta = (id: string): HistoryMeta => ({ version: 1, id, title: id, created: 1, updated: 1, messages: 1 });
   await store.save(meta('a1'), { n: 1 });

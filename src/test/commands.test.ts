@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { tempDir } from './tempDirs';
 import { codeReviewPrompt, explainPrompt, fixPrompt, parseSlashCommand, SLASH_COMMANDS, slashHelpText } from '../agent/slashCommands';
 import { toWireMessages } from '../api/client';
 import { isOpenAiNonChatModel } from '../api/discovery';
@@ -110,7 +111,7 @@ test('command paths: spaces without quotes, quotes, @-mentions, absolute paths, 
   const os = require('node:os') as typeof import('node:os');
   const path = require('node:path') as typeof import('node:path');
   const { splitLeadingPath, resolveExisting, firstWord, cleanPath } = require('../agent/commandPaths') as typeof import('../agent/commandPaths');
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cmd-paths-'));
+  const root = tempDir('cmd-paths-');
   fs.mkdirSync(path.join(root, 'image server (secure)', 'src'), { recursive: true });
   fs.writeFileSync(path.join(root, 'image server (secure)', 'src', 'App.kt'), 'fun main() {}\n');
 
@@ -137,10 +138,9 @@ test('command paths: spaces without quotes, quotes, @-mentions, absolute paths, 
 
 test('command paths: a name is found deeper in the project; several places are all listed; build folders are skipped', async () => {
   const fs = require('node:fs') as typeof import('node:fs');
-  const os = require('node:os') as typeof import('node:os');
   const path = require('node:path') as typeof import('node:path');
   const { findByName } = require('../agent/commandPaths') as typeof import('../agent/commandPaths');
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cmd-find-'));
+  const root = tempDir('cmd-find-');
   for (const d of ['server/src/main/kotlin', 'android/app/src', 'node_modules/pkg/src', 'server/build/kotlin']) fs.mkdirSync(path.join(root, d), { recursive: true });
   fs.writeFileSync(path.join(root, 'server/src/main/kotlin/Application.kt'), '');
   const ignored = new Set(['node_modules', 'build']);

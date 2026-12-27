@@ -5,8 +5,8 @@
 import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
+import { tempDir } from './tempDirs';
 import Module from 'node:module';
 import * as mock from './vscodeMock';
 
@@ -28,7 +28,7 @@ const SETTING_KEYS = Object.keys(
 const SECTION = SETTING_KEYS[0].split('.')[0];
 
 function tmpDir(name: string): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `acb-${name}-`));
+  return tempDir(`acb-${name}-`);
 }
 
 /** One installation: its own state, secrets, history folder and icon. */

@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
+import { tempDir } from './tempDirs';
 import { loadProjectContext, parseSkill, readSkill } from '../agent/projectContext';
 
 function tempDirs() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'la-root-'));
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'la-home-'));
+  const root = tempDir('la-root-');
+  const home = tempDir('la-home-');
   const write = (base: string, rel: string, text: string) => {
     const p = path.join(base, rel);
     fs.mkdirSync(path.dirname(p), { recursive: true });

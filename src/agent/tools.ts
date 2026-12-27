@@ -484,6 +484,26 @@ async function readText(abs: string): Promise<string> {
   return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
 }
 
+/**
+ * Throws when the file no longer has the text the change was made from (`expected`; undefined: it did not
+ * exist yet): the user edited it, or another program changed it, while the approval was open. Writing anyway
+ * would silently undo those changes. An open file is compared with what the editor shows.
+ */
+async function assertUnchanged(abs: string, rel: string, expected: string | undefined): Promise<void> {
+  let now: string | undefined;
+  try {
+    now = await readText(abs);
+  } catch (e) {
+    if (!isNotFound(e)) throw e;
+  }
+  if (now === expected) return;
+  const what = expected === undefined ? 'was created' : now === undefined ? 'was deleted' : 'was changed';
+  throw new Error(
+    `${rel} ${what} while this change waited for approval (in the editor or by another program), so nothing was written: ` +
+      'writing it would have undone those changes. Read the file again and make the change on its current content.',
+  );
+}
+
 /** Writes `content` to `abs`; returns true when an open editor tab already held unsaved user edits that this write also saved. */
 async function writeText(abs: string, content: string): Promise<boolean> {
   const doc = openDocument(abs);
@@ -885,8 +905,10 @@ async function writeFileTool(args: Record<string, unknown>, ctx: ToolContext): P
     },
   });
   if (!approval.approved) return rejected('write', approval);
-  const alsoSaved = await writeText(t.abs, content);
-  return withFeedback({ output: `${exists ? 'Updated' : 'Created'} ${t.rel} (${countLines(content)} lines).${alsoSaved ? ' Note: the file was open with unsaved changes of yours, which this write also saved.' : ''}` }, approval);
+  await assertUnchanged(t.abs, t.rel, exists ? original : undefined);
+  const hadUnsaved = await writeText(t.abs, content);
+  const note = hadUnsaved ? " Note: the file was open in the editor with the user's unsaved changes; this content replaced them and was saved." : '';
+  return withFeedback({ output: `${exists ? 'Updated' : 'Created'} ${t.rel} (${countLines(content)} lines).${note}` }, approval);
 }
 
 async function replaceInFileTool(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutcome> {
@@ -937,8 +959,10 @@ async function replaceInFileTool(args: Record<string, unknown>, ctx: ToolContext
     diff: { target: vscode.Uri.file(t.abs), original, proposed: updated, title: `${path.basename(t.abs)}: proposed edit (AI Code Buddy)` },
   });
   if (!approval.approved) return rejected('write', approval);
-  const alsoSaved = await writeText(t.abs, updated);
-  return withFeedback({ output: `Edited ${t.rel}: replaced ${replaced} occurrence${replaced === 1 ? '' : 's'}.${alsoSaved ? ' Note: the file was open with unsaved changes of yours, which this edit also saved.' : ''}` }, approval);
+  await assertUnchanged(t.abs, t.rel, original);
+  const hadUnsaved = await writeText(t.abs, updated);
+  const note = hadUnsaved ? " Note: the file was open in the editor with the user's unsaved changes; they were kept and saved together with this edit." : '';
+  return withFeedback({ output: `Edited ${t.rel}: replaced ${replaced} occurrence${replaced === 1 ? '' : 's'}.${note}` }, approval);
 }
 
 /** Finds `needle` line by line ignoring trailing whitespace; returns the range only for a unique match. */

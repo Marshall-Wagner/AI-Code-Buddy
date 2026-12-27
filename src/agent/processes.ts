@@ -1,4 +1,5 @@
 import { ChildProcess, execFile, spawn } from 'child_process';
+import * as fs from 'fs';
 import * as path from 'path';
 
 /**
@@ -91,7 +92,7 @@ function taskkillPath(): string {
 }
 
 /** Ends these processes and everything they started (Windows); resolves when taskkill is done. */
-function taskkill(pids: number[]): Promise<boolean> {
+export function taskkill(pids: number[]): Promise<boolean> {
   const unique = [...new Set(pids.filter((p) => p > 0))].slice(0, 500);
   if (!unique.length) return Promise.resolve(true);
   return new Promise((resolve) => {
@@ -167,9 +168,13 @@ const tracked = new Map<ChildProcess, Tracked>();
  */
 export function trackCommand(child: ChildProcess, startedAt: number, group = true): void {
   if (!child.pid || tracked.has(child)) return;
+  const pid = child.pid;
   tracked.set(child, { child, startedAt, group, background: false });
+  tellWatchdog(`+${pid} ${Math.round(startedAt)} ${group ? 1 : 0}`);
   // Its output closes when every program holding it has ended.
-  child.once('close', () => tracked.delete(child));
+  child.once('close', () => {
+    if (tracked.delete(child)) tellWatchdog(`-${pid}`);
+  });
 }
 
 /** Remembers a command that keeps running after its tool call finished. */
@@ -192,6 +197,15 @@ export function backgroundCount(): number {
 export async function stopAllCommands(): Promise<void> {
   const entries = [...tracked.values()];
   tracked.clear();
+  try {
+    await stopEntries(entries);
+  } finally {
+    // Everything was stopped here: the watchdog has nothing left to do.
+    endWatchdog();
+  }
+}
+
+async function stopEntries(entries: Tracked[]): Promise<void> {
   if (!entries.length) return;
   if (process.platform !== 'win32') {
     const signal = (t: Tracked, sig: NodeJS.Signals) => {
@@ -214,4 +228,78 @@ export async function stopAllCommands(): Promise<void> {
   if (!ended.length) return;
   const all = await listProcesses();
   await taskkill(ended.flatMap((t) => descendantsOf(all, t.child.pid!, t.startedAt).map((p) => p.pid)));
+}
+
+// ---------------------------------------------------------------------------------------------
+// The watchdog (watchdog.ts): stops what is tracked when the extension host ends without deactivate
+
+let watchdog: ChildProcess | undefined;
+let watchdogIdle: NodeJS.Timeout | undefined;
+/** The watchdog stays this long after the last tracked program ended (it is started again when needed). */
+const WATCHDOG_IDLE_MS = 60_000;
+
+/** Tells the watchdog about a program ("+pid startedAt group") or its end ("-pid"); starts it when needed. */
+function tellWatchdog(line: string): void {
+  if (watchdogIdle) clearTimeout(watchdogIdle);
+  watchdogIdle = undefined;
+  if (!watchdog?.stdin?.writable) {
+    // Nothing to tell about a program that ended when no watchdog runs.
+    if (!line.startsWith('+')) return;
+    watchdog = startWatchdog();
+    // A new watchdog (the first, or one that ended) hears of everything still running.
+    for (const t of tracked.values()) if (t.child.pid) watchdog?.stdin?.write(`+${t.child.pid} ${Math.round(t.startedAt)} ${t.group ? 1 : 0}\n`);
+  } else {
+    watchdog.stdin.write(`${line}\n`);
+  }
+  if (!tracked.size && watchdog) {
+    watchdogIdle = setTimeout(endWatchdog, WATCHDOG_IDLE_MS);
+    watchdogIdle.unref?.();
+  }
+}
+
+/**
+ * Starts the watchdog: the Node.js that runs this extension (VS Code's own executable, run as Node.js),
+ * detached, so it outlives the extension host. Its input is a pipe that closes when the extension host
+ * ends. It does not keep the extension host (or a test run) from ending.
+ */
+function startWatchdog(): ChildProcess | undefined {
+  const script = path.join(__dirname, 'watchdog.js');
+  if (!fs.existsSync(script)) return undefined;
+  try {
+    const child = spawn(process.execPath, [script], {
+      detached: true,
+      stdio: ['pipe', 'ignore', 'ignore'],
+      windowsHide: true,
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    });
+    const forget = () => {
+      if (watchdog === child) watchdog = undefined;
+    };
+    child.on('error', forget);
+    child.on('exit', forget);
+    child.stdin?.on('error', forget);
+    child.unref();
+    (child.stdin as unknown as { unref?: () => void } | null)?.unref?.();
+    return child;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Lets the watchdog go: nothing is left for it to stop. */
+function endWatchdog(): void {
+  if (watchdogIdle) clearTimeout(watchdogIdle);
+  watchdogIdle = undefined;
+  const w = watchdog;
+  watchdog = undefined;
+  try {
+    w?.stdin?.end('clear\n');
+  } catch {
+    // It already ended.
+  }
+}
+
+/** The watchdog's process id, for tests (undefined when none runs). */
+export function watchdogPid(): number | undefined {
+  return watchdog?.pid;
 }

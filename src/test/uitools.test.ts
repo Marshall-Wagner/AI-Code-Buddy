@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
-import * as os from 'node:os';
 import * as path from 'node:path';
+import { tempDir } from './tempDirs';
 import { AddressInfo } from 'node:net';
 import { decodePng, encodePng, pngSize, scaleRgb, screenshotImages } from '../agent/png';
 import { findReports, looksLikeTestCommand, parseJUnit, summarizeReports, testReportNote } from '../agent/testReports';
@@ -98,7 +98,7 @@ test('JUnit reports: failures with their message and the project\'s stack lines;
 });
 
 test('only reports written by the command are found, not older ones or ones in node_modules', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acb-reports-'));
+  const root = tempDir('acb-reports-');
   const write = (rel: string, body: string, ageMs = 0) => {
     const file = path.join(root, rel);
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -272,7 +272,7 @@ test('Android: devices, the screen dump, steps and typed text are read and writt
 test('Windows: a window is found by its title; its controls are listed and only it is pictured', { skip: process.platform !== 'win32' && 'Windows only' }, async () => {
   // A small window of its own, off-screen and without taking the focus, that closes by itself.
   const title = `AI Code Buddy test window ${Date.now().toString(36)}`;
-  const script = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'acb-window-')), 'window.ps1');
+  const script = path.join(tempDir('acb-window-'), 'window.ps1');
   fs.writeFileSync(
     script,
     [

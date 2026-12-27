@@ -16,9 +16,9 @@ What it does:
 
 ## Install
 
-Download ai-code-buddy-1.4.1.vsix from the Releases page and install it:
+Download ai-code-buddy-1.4.2.vsix from the Releases page and install it:
 
-    codium --install-extension ai-code-buddy-1.4.1.vsix   # or: code --install-extension ...
+    codium --install-extension ai-code-buddy-1.4.2.vsix   # or: code --install-extension ...
 
 Then reload every open window with Developer: Reload Window.
 
@@ -216,6 +216,8 @@ Settings a cloned repository could misuse, such as auto-approve, the command she
 
 Rejecting an action stops the agent. If you add feedback when you reject, the model gets it and carries on. Tool calls that a model writes out as plain text instead of a proper tool call are picked up as well.
 
+If you edit a file while a change to it waits for your approval, or another program changes, creates or deletes it meanwhile, approving writes nothing, so your edits stay. The agent is told why and reads the file again before it makes the change.
+
 ### Commands that keep running
 
 A command is stopped after 120 seconds (the aiCodeBuddy.commandTimeoutSeconds setting). While one runs, its card has two buttons:
@@ -226,6 +228,8 @@ A command is stopped after 120 seconds (the aiCodeBuddy.commandTimeoutSeconds se
 Either way, queued messages go out after that step as usual.
 
 Sometimes the shell finishes but a program it started keeps running and holds the output open, such as a server started with & in bash, or a Java server piped into Select-Object -First 5 in PowerShell. The step then ends two seconds after the shell does. The program is left running, and the agent is told its name, its process ID and how to stop it. Programs left running are stopped when VS Code closes, the way the terminal stops its programs when it closes.
+
+So is everything else the agent started, including a command that is still running at that moment. If VS Code crashes, or ends the extension without letting it shut down, a small watchdog process does it instead. The watchdog starts with the first program the agent runs, ends a minute after the last one stops, and only stops programs the agent started.
 
 ### Programs that keep running
 
