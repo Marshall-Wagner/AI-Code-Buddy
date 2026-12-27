@@ -11,7 +11,7 @@
     "url": "https://github.com/Marshall-Wagner/ai-code-buddy/issues"
   },
   "homepage": "https://github.com/Marshall-Wagner/ai-code-buddy#readme",
-  "version": "1.4.2",
+  "version": "1.4.3",
   "publisher": "marshall-wagner",
   "private": true,
   "engines": {
@@ -356,7 +356,11 @@
         },
         "aiCodeBuddy.screenshots": {
           "type": "string",
-          "enum": ["auto", "always", "never"],
+          "enum": [
+            "auto",
+            "always",
+            "never"
+          ],
           "enumDescriptions": [
             "Only to a model known to accept images (LM Studio reports this).",
             "To any model. Use it when your model accepts images but the server doesn't say so.",
