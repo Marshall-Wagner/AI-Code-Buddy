@@ -58,6 +58,8 @@ interface Entry {
   /** The model knows that it ended. */
   endReported: boolean;
   waiters: Set<() => void>;
+  /** The name is reserved while a start is between checkCanStart and the real entry (two starts of the same name race). */
+  reserved?: boolean;
 }
 
 export interface StartOptions {
@@ -100,6 +102,7 @@ export class ProcessManager {
   checkCanStart(name: string): void {
     const existing = this.entries.get(keyOf(name));
     if (existing && !existing.closed) {
+      if (existing.reserved) throw new Error(`A process named "${existing.name}" is starting up. Wait for it, or use another name.`);
       throw new Error(`A process named "${existing.name}" is already running (${existing.command}). Stop it with stop_process first, or use another name.`);
     }
     const running = this.runningEntries();
@@ -108,8 +111,41 @@ export class ProcessManager {
     }
   }
 
+  /**
+   * Reserves the name synchronously and returns whether this call holds the reservation: two concurrent
+   * starts of the same name can both pass checkCanStart (it only sees entries; the await below would let
+   * both spawn), so the reservation is what makes the second start fail instead of overwriting the first
+   * entry — which would leave the first child process running but invisible to stop/stopAll.
+   */
+  private reserveName(name: string): boolean {
+    const key = keyOf(name);
+    if (this.entries.has(key)) return false;
+    const placeholder = {
+      name, command: '(starting…)', child: null as unknown as ChildProcess, startedAt: Date.now(),
+      closed: false, kept: '', total: 0, readUpTo: 0, ports: new Set<number>(), urls: [], endReported: false, waiters: new Set<() => void>(), reserved: true,
+    };
+    this.entries.set(key, placeholder);
+    return true;
+  }
+
   async start(o: StartOptions): Promise<StartResult> {
     this.checkCanStart(o.name);
+    // Reserved before the first await; released again if anything throws before the real entry takes over.
+    const key = keyOf(o.name);
+    const held = this.reserveName(o.name);
+    try {
+      if (!held) {
+        this.checkCanStart(o.name); // it was reserved (or taken over) between the check and now
+        return await this.startUnreserved(o, key);
+      }
+      return await this.startUnreserved(o, key);
+    } catch (e) {
+      if (this.entries.get(key)?.reserved) this.entries.delete(key); // free the name again
+      throw e;
+    }
+  }
+
+  private async startUnreserved(o: StartOptions, key: string): Promise<StartResult> {
     const busyBefore = o.port ? await portOpen(o.port) : false;
     const busyBy = busyBefore && o.port ? await portUsers(o.port) : '';
     const shell = resolveShell(o.shell);
@@ -142,7 +178,13 @@ export class ProcessManager {
       endReported: false,
       waiters: new Set(),
     };
-    this.entries.set(keyOf(o.name), entry);
+    // stopAll (the window closed) may have ended this start while it was waiting for its port:
+    // stop the child instead of resurrecting the entry.
+    if (this.entries.get(key)?.closed) {
+      killTree(child);
+      throw new Error(`The "${o.name}" process was stopped before it finished starting.`);
+    }
+    this.entries.set(key, entry);
     this.prune();
 
     let live = o.onOutput;
@@ -320,7 +362,7 @@ export class ProcessManager {
 
   /** The running processes, for the chat. */
   running(): ProcessSummary[] {
-    return this.runningEntries().map((e) => ({ name: e.name, command: e.command, pid: e.child.pid, startedAt: e.startedAt, urls: [...e.urls] }));
+    return this.runningEntries().map((e) => ({ name: e.name, command: e.command, pid: e.child?.pid, startedAt: e.startedAt, urls: [...e.urls] }));
   }
 
   /** The output kept of a process (for the chat's "Output" button). */
@@ -379,7 +421,7 @@ export class ProcessManager {
     if (!owners.length) return undefined;
     const all = await listProcesses();
     for (const e of running) {
-      const pid = e.child.pid;
+      const pid = e.child?.pid;
       if (!pid) continue;
       const tree = new Set([pid, ...descendantsOf(all, pid, e.startedAt).map((p) => p.pid)]);
       if (owners.some((o) => tree.has(o))) {
@@ -409,7 +451,7 @@ export class ProcessManager {
       return `"${e.name}" has ended${by}: exit code ${e.exit ?? 'unknown'}, after running ${duration((e.endedAt ?? Date.now()) - e.startedAt)}.`;
     }
     const shellEnded = e.exit !== undefined ? ' Its command ended, but programs it started are still running.' : '';
-    return `"${e.name}" is running (${e.command}${e.child.pid ? `, process ${e.child.pid}` : ''}).${shellEnded}`;
+    return `"${e.name}" is running (${e.command}${e.child?.pid ? `, process ${e.child.pid}` : ''}).${shellEnded}`;
   }
 
   private listText(): string {
@@ -453,6 +495,11 @@ export class ProcessManager {
   /** Ends the process tree; false when its output did not close in time (something may still run). */
   private async stopEntry(e: Entry, by: 'agent' | 'user'): Promise<boolean> {
     if (e.closed) return true;
+    if (e.reserved && !e.child) { // still between checkCanStart and the spawn: just free the name
+      this.entries.delete(keyOf(e.name));
+      this.markClosed(e);
+      return true;
+    }
     e.stoppedBy ??= by;
     e.endReported = by === 'agent';
     const { child } = e;
