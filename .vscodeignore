@@ -13,3 +13,6 @@ scripts/**
 .ai-code-buddy/**
 .local-agent/**
 test-out*.txt
+*.txt
+*.log
+*.ps1

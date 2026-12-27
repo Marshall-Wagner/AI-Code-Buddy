@@ -456,7 +456,7 @@ export class ProcessManager {
     e.stoppedBy ??= by;
     e.endReported = by === 'agent';
     const { child } = e;
-    if (isRunning(child)) killTree(child);
+    if (isRunning(child)) void killTree(child);
     // A program whose shell has ended is not found through the shell: look it up (Windows) or stop its group.
     const leftovers = setTimeout(() => {
       if (!e.closed && child.pid) void killLeftovers(child.pid, e.startedAt);

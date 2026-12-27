@@ -69,6 +69,10 @@ export interface UiAssistant {
   streaming: boolean;
   /** Seconds waited so far with none of the reply arrived (the server is busy, reads a long prompt, or loads the model). */
   waiting?: number;
+  /** While it streams: what the model is writing now (shown next to the cursor). */
+  writing?: 'thinking' | 'answer' | 'tool';
+  /** While it streams: tokens per second since the first one arrived. */
+  speed?: number;
 }
 export interface UiTool {
   id: string;

@@ -558,6 +558,15 @@ button.danger-btn {
   animation: blink 1s step-end infinite;
 }
 
+/* Next to the cursor of a reply that is still coming: "Thinking…", "35 tokens/s". */
+.gen-status {
+  margin-left: 6px;
+  font-size: 12px;
+  opacity: 0.7;
+  white-space: nowrap;
+  user-select: none;
+}
+
 @keyframes blink {
   50% {
     opacity: 0;

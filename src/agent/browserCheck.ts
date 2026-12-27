@@ -5,6 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import type { Readable, Writable } from 'stream';
 import { StringDecoder } from 'string_decoder';
+import { killTree, trackCommand } from './processes';
 import { isPrivateHost } from './webFetch';
 
 /**
@@ -343,10 +344,13 @@ export async function checkPage(o: PageCheckOptions): Promise<PageCheckResult> {
   const profile = await fsp.mkdtemp(path.join(os.tmpdir(), 'ai-code-buddy-browser-'));
   let child: ChildProcess | undefined;
   let stderr = '';
-  const onAbort = () => child?.kill();
-  o.signal.addEventListener('abort', onAbort, { once: true });
+  // The browser with the helper processes it started (renderer, GPU, crash handler), not just its main process.
+  const stopBrowser = () => {
+    if (child && child.exitCode === null && child.signalCode === null) void killTree(child);
+  };
+  o.signal.addEventListener('abort', stopBrowser, { once: true });
   // Never longer than this in all, whatever the page does.
-  const hardStop = setTimeout(() => child?.kill(), Math.max(60_000, o.timeoutMs * (3 + o.actions.length)));
+  const hardStop = setTimeout(stopBrowser, Math.max(60_000, o.timeoutMs * (3 + o.actions.length)));
   try {
     child = spawn(
       o.browser.path,
@@ -369,6 +373,8 @@ export async function checkPage(o: PageCheckOptions): Promise<PageCheckResult> {
       ],
       { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'], windowsHide: true },
     );
+    // Stopped with VS Code if it closes during the check.
+    trackCommand(child, Date.now(), false);
     const started = new Promise<void>((resolve, reject) => {
       child!.once('error', (e) => reject(new Error(`${o.browser.name} could not be started: ${e.message}`)));
       child!.once('spawn', () => resolve());
@@ -385,7 +391,7 @@ export async function checkPage(o: PageCheckOptions): Promise<PageCheckResult> {
     throw e;
   } finally {
     clearTimeout(hardStop);
-    o.signal.removeEventListener('abort', onAbort);
+    o.signal.removeEventListener('abort', stopBrowser);
     if (child && child.exitCode === null && child.signalCode === null) {
       const exited = new Promise((r) => child!.once('exit', r));
       try {
@@ -394,7 +400,10 @@ export async function checkPage(o: PageCheckOptions): Promise<PageCheckResult> {
         // Already gone.
       }
       await Promise.race([exited, sleep(3000)]);
-      if (child.exitCode === null && child.signalCode === null) child.kill();
+      if (child.exitCode === null && child.signalCode === null) {
+        await killTree(child);
+        await Promise.race([exited, sleep(2000)]);
+      }
     }
     // The browser may hold its files a moment after it ended.
     await fsp.rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }).catch(() => undefined);

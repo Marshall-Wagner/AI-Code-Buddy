@@ -76,6 +76,25 @@ test('PATH changes: harmless additions vs damage', () => {
   assert.match(analyzePathChange(before, user2(''))[0].reasons.join(), /emptied/);
 });
 
+test('PATH reads: no Path value is "none", an unreadable key is "unknown" and never judged', async () => {
+  const { readPathScope } = require('../agent/pathGuard') as typeof import('../agent/pathGuard');
+  const key = 'HKCU\\Environment';
+  const value = '\r\nHKEY_CURRENT_USER\\Environment\r\n    Path    REG_EXPAND_SZ    C:\\Tools\r\n\r\n';
+  const fail = () => Promise.reject(new Error('ERROR: (translated message)'));
+  assert.deepEqual(await readPathScope(key, async () => value), { type: 'REG_EXPAND_SZ', value: 'C:\\Tools' });
+  // reg.exe fails the same way for a missing value and an unreadable key; the key itself tells them apart.
+  assert.equal(await readPathScope(key, (args) => (args.length > 2 ? fail() : Promise.resolve('HKEY_CURRENT_USER\\Environment'))), undefined);
+  assert.equal(await readPathScope(key, fail), 'failed');
+
+  const machine = { type: 'REG_EXPAND_SZ', value: 'C:\\Windows\\system32;C:\\Windows;C:\\Windows\\System32\\Wbem;C:\\Program Files\\nodejs;C:\\Program Files\\Git\\cmd' };
+  // A user PATH created where there was none (setx "%PATH%;x" copies the system PATH into it) is seen.
+  const created = analyzePathChange({ machine }, { machine, user: { type: 'REG_SZ', value: `${machine.value};C:\\x` } });
+  assert.equal(created.length, 1);
+  assert.match(created[0].reasons.join(), /copied/);
+  // A scope that could not be read on either side is not compared ("emptied" would be wrong).
+  assert.equal(analyzePathChange({ machine, user: { type: 'REG_SZ', value: 'C:\\a;C:\\b;C:\\c' } }, { machine, failed: { user: true } }).length, 0);
+});
+
 test('commands that permanently change PATH are recognized; session-only changes are not', () => {
   assert.ok(pathModifyingCommand('setx PATH "%PATH%;C:\\x"'));
   assert.ok(pathModifyingCommand('setx /M Path "C:\\x"'));

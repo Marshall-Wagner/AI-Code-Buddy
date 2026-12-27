@@ -674,6 +674,15 @@
       /** @type {HTMLElement} */ (details.querySelector('summary')).textContent = item.streaming && !item.text ? 'Thinking…' : 'Thoughts';
     }
     md.innerHTML = renderMarkdown(item.text) + (item.streaming ? '<span class="cursor"></span>' : '');
+    if (item.streaming) {
+      const status = generationStatus(item);
+      if (status) {
+        const label = document.createElement('span');
+        label.className = 'gen-status';
+        label.textContent = status;
+        md.appendChild(label);
+      }
+    }
     // Nothing of the reply yet after a while: the server may be busy with other requests, reading a long
     // prompt or loading the model. Saying so keeps it from looking stuck.
     if (item.streaming && !item.text && !item.reasoning && item.waiting >= 10) {
@@ -683,6 +692,19 @@
       md.appendChild(wait);
     }
     node.classList.toggle('streaming', !!item.streaming);
+  }
+
+  /**
+   * What the cursor of a reply that is still coming says: "Thinking…" until the model writes, then how
+   * fast it writes ("35 tokens/s"), and what (its thinking, a tool call, or the answer).
+   * @param {any} item
+   */
+  function generationStatus(item) {
+    const speed = typeof item.speed === 'number' && item.speed > 0 ? (item.speed >= 10 ? Math.round(item.speed) : item.speed.toFixed(1)) + ' tokens/s' : '';
+    if (!item.writing) return item.text || item.reasoning ? speed : 'Thinking…';
+    if (item.writing === 'thinking') return speed ? 'Thinking… ' + speed : 'Thinking…';
+    if (item.writing === 'tool') return speed ? 'Writing a tool call… ' + speed : 'Writing a tool call…';
+    return speed;
   }
 
   /** "45s", "2 min 5s". @param {number} seconds */
@@ -865,29 +887,24 @@
     if (!state) return;
     const profile = activeProfile();
 
-    // Profiles
-    ui.profileSelect.innerHTML = '';
-    for (const p of state.profiles) {
-      const opt = document.createElement('option');
-      opt.value = p.id;
-      opt.textContent = p.name;
-      ui.profileSelect.appendChild(opt);
-    }
-    ui.profileSelect.value = state.activeProfileId;
-    ui.profileSelect.disabled = state.busy;
-
-    // Models (the model used by the current mode)
-    ui.modelSelect.innerHTML = '';
+    // Profiles and models (the ones used by the current mode). The lists are only rebuilt when they changed:
+    // rebuilding a list while the user has it open closes it and loses the choice being made.
     const current = state.activeModel;
+    /** @type {Array<[string, string]>} */
+    const profileOptions = state.profiles.map((/** @type {any} */ p) => [p.id, profileLabel(p)]);
+    /** @type {Array<[string, string]>} */
+    const modelOptions = [];
     if (state.modelsLoading) {
-      addOption(ui.modelSelect, current || '', 'Loading models…');
+      modelOptions.push([current || '', 'Loading models…']);
     } else {
-      if (!state.models.length && !current) addOption(ui.modelSelect, '', state.modelsError ? 'No models (connection failed)' : 'No models found');
-      if (current && !state.models.some((/** @type {any} */ m) => m.id === current)) addOption(ui.modelSelect, current, current + '  (not listed by the server)');
-      for (const m of state.models) addOption(ui.modelSelect, m.id, modelLabel(m));
-      addOption(ui.modelSelect, '__enter__', 'Enter a model name…');
-      ui.modelSelect.value = current || '';
+      if (!state.models.length && !current) modelOptions.push(['', state.modelsError ? 'No models (connection failed)' : 'No models found']);
+      if (current && !state.models.some((/** @type {any} */ m) => m.id === current)) modelOptions.push([current, current + '  (not listed by the server)']);
+      for (const m of state.models) modelOptions.push([m.id, modelLabel(m)]);
+      modelOptions.push(['__enter__', 'Enter a model name…']);
     }
+    setOptions(ui.profileSelect, profileOptions, state.activeProfileId);
+    setOptions(ui.modelSelect, modelOptions, current || '');
+    ui.profileSelect.disabled = state.busy;
     ui.modelSelect.disabled = state.busy || state.modelsLoading;
     ui.refreshBtn.disabled = state.modelsLoading;
 
@@ -1011,6 +1028,35 @@
     opt.value = value;
     opt.textContent = label;
     select.appendChild(opt);
+  }
+
+  /**
+   * Puts these options into a list and selects `value`, leaving the list alone when it already has them.
+   * @param {HTMLSelectElement} select @param {Array<[string, string]>} options @param {string} value
+   */
+  function setOptions(select, options, value) {
+    const key = JSON.stringify(options);
+    if (select.dataset.options !== key) {
+      select.innerHTML = '';
+      for (const [v, label] of options) addOption(select, v, label);
+      select.dataset.options = key;
+    }
+    if (select.value !== value) select.value = value;
+  }
+
+  /**
+   * A connection's name for the pickers. Two connections with the same name (an LM Studio on another
+   * computer saved as "LM Studio (local)" next to the built-in one) are told apart by their address.
+   * @param {any} p
+   */
+  function profileLabel(p) {
+    const same = state.profiles.filter((/** @type {any} */ o) => o.name.toLowerCase() === p.name.toLowerCase());
+    if (same.length < 2) return p.name;
+    try {
+      return p.name + ' · ' + new URL(p.baseUrl).host;
+    } catch {
+      return p.name + ' · ' + p.baseUrl;
+    }
   }
 
   function renderUsage() {
@@ -2117,10 +2163,14 @@
     status.className = 'hint ob-slot-status';
     title.after(pSel, mSel, custom, status);
     pSel.addEventListener('change', () => loadSlotModels(el, ''));
+    // The choice is what the list shows again when it is redrawn (a model list arriving, "Try again"):
+    // without this, a redraw put back the model the setup was opened with.
     mSel.addEventListener('change', () => {
       custom.hidden = mSel.value !== '__custom__';
+      el.dataset.want = mSel.value === '__custom__' ? custom.value.trim() : mSel.value;
       if (!custom.hidden) custom.focus();
     });
+    custom.addEventListener('input', () => (el.dataset.want = custom.value.trim()));
   }
 
   /**
@@ -2131,7 +2181,7 @@
   function fillProfileOptions(pSel, selectedId) {
     const before = pSel.value;
     pSel.innerHTML = '';
-    for (const p of state.profiles) addOption(pSel, p.id, p.name);
+    for (const p of state.profiles) addOption(pSel, p.id, profileLabel(p));
     const known = state.profiles.some((/** @type {any} */ p) => p.id === selectedId);
     if (known || !selectedId) delete pSel.dataset.pending;
     else pSel.dataset.pending = selectedId;
@@ -3124,7 +3174,11 @@
           obWaitingForSave = false;
           obProfileId = msg.id;
           obModels.delete(msg.id);
-          if (!obDraft) obDraft = { ...(state.modelSetup || {}), act: { profileId: msg.id, model: '' } };
+          if (!obDraft) {
+            // The same connection saved again keeps its model; a new one starts with the loaded model.
+            const act = state.modelSetup && state.modelSetup.act;
+            obDraft = { ...(state.modelSetup || {}), act: { profileId: msg.id, model: act && act.profileId === msg.id ? act.model : '' } };
+          }
           goStep('models');
         }
         break;

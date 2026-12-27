@@ -101,3 +101,23 @@ test('system prompt is stable and mode-specific', () => {
   assert.doesNotMatch(buildSystemPrompt({ ...base, mode: 'plan' }), /run_command/);
   assert.match(buildSystemPrompt({ ...base, mode: 'chat' }), /Tools are disabled/);
 });
+
+test('reply speed: pieces of about one token are counted as tokens, bigger ones by their length; time to the first token does not count', () => {
+  const { SpeedMeter } = require('../agent/speed') as typeof import('../agent/speed');
+  const m = new SpeedMeter();
+  assert.equal(m.perSecond(), undefined);
+  // LM Studio and llama.cpp: one token per piece. 21 pieces in 1 second after the first: 20 tokens/s.
+  for (let i = 0; i <= 20; i++) m.add(i % 2 ? ' the' : 'cat', 10_000 + i * 50);
+  assert.equal(m.tokens(), 21);
+  assert.equal(m.perSecond(), 20);
+  // Too early to tell: a quarter of a second.
+  const early = new SpeedMeter();
+  for (let i = 0; i <= 5; i++) early.add('ab', i * 50);
+  assert.equal(early.perSecond(), undefined);
+  // A server that sends whole sentences: measured by their length (35 characters are about 10 tokens).
+  const big = new SpeedMeter();
+  big.add('a'.repeat(35), 0);
+  big.add('a'.repeat(35), 1000);
+  assert.equal(big.tokens(), 20);
+  assert.equal(big.perSecond(), 19);
+});

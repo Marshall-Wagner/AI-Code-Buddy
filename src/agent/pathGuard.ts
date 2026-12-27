@@ -5,6 +5,7 @@
  * the user PATH, mass deletions) is detected and can be restored from the snapshot.
  */
 import { execFile } from 'child_process';
+import * as path from 'path';
 
 export type PathScope = 'user' | 'machine';
 
@@ -16,6 +17,8 @@ export interface PathValue {
 export interface PathSnapshot {
   user?: PathValue;
   machine?: PathValue;
+  /** A scope whose registry read FAILED (as opposed to legitimately not existing) — its value is unknown, so no before/after verdict may be made for it. */
+  failed?: Partial<Record<PathScope, true>>;
 }
 
 export interface PathChange {
@@ -44,31 +47,86 @@ export function parseRegQuery(output: string): PathValue | undefined {
   return m ? { type: m[1], value: (m[2] ?? '').replace(/\r$/, '') } : undefined;
 }
 
+/**
+ * The script that sends WM_SETTINGCHANGE "Environment" to all top-level windows (HWND_BROADCAST, wParam 0,
+ * SMTO_ABORTIFHUNG), so Explorer and new terminals re-read the environment. Windows PowerShell compiles it
+ * with C# 5, so no newer syntax (such as `out _`).
+ */
+export const BROADCAST_SCRIPT = [
+  'Add-Type -TypeDefinition @"',
+  'using System;',
+  'using System.Runtime.InteropServices;',
+  'public static class AiCodeBuddyEnvBroadcast {',
+  '  [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]',
+  '  static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, UIntPtr wParam, string lParam, uint flags, uint timeout, out UIntPtr result);',
+  '  public static void Run() { UIntPtr result; SendMessageTimeout((IntPtr)0xFFFF, 0x1A, UIntPtr.Zero, "Environment", 2, 5000, out result); }',
+  '}',
+  '"@',
+  '[AiCodeBuddyEnvBroadcast]::Run()',
+].join('\n');
+
+/** Windows PowerShell by absolute path: it is not always on PATH. */
+function windowsPowerShell(): string {
+  return path.join(process.env.SystemRoot ?? process.env.SYSTEMROOT ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+}
+
+function broadcastEnvironmentChange(): Promise<string> {
+  return new Promise((resolve, reject) =>
+    execFile(windowsPowerShell(), ['-NoProfile', '-NonInteractive', '-Command', BROADCAST_SCRIPT], { windowsHide: true, timeout: 15000 }, (err, stdout, stderr) =>
+      err ? reject(new Error(String(stderr || err.message).trim())) : resolve(stdout),
+    ),
+  );
+}
+
 function runReg(args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile('reg', args, { windowsHide: true, timeout: 10000 }, (err, stdout, stderr) =>
+    // reg.exe by absolute path, like the other system programs (System32 is not always on PATH).
+    const reg = path.join(process.env.SystemRoot ?? process.env.SYSTEMROOT ?? 'C:\\Windows', 'System32', 'reg.exe');
+    execFile(reg, args, { windowsHide: true, timeout: 10000 }, (err, stdout, stderr) =>
       err ? reject(new Error(String(stderr || err.message).trim())) : resolve(stdout),
     );
   });
+}
+
+/**
+ * Reads one scope's Path: the value, undefined when there is none, or 'failed' when it could not be read.
+ * reg.exe fails the same way (exit code 1, a translated message) for a missing value and for a key it
+ * cannot read, so the key itself tells them apart: readable key, no value = no Path.
+ */
+export async function readPathScope(key: string, reg: (args: string[]) => Promise<string> = runReg): Promise<PathValue | undefined | 'failed'> {
+  try {
+    return parseRegQuery(await reg(['query', key, '/v', 'Path']));
+  } catch {
+    try {
+      await reg(['query', key]);
+      return undefined;
+    } catch {
+      return 'failed';
+    }
+  }
 }
 
 export const windowsPathIO: PathGuardIO = {
   async read() {
     const snap: PathSnapshot = {};
     for (const scope of ['user', 'machine'] as const) {
-      try {
-        snap[scope] = parseRegQuery(await runReg(['query', KEYS[scope], '/v', 'Path']));
-      } catch {
-        snap[scope] = undefined;
+      const value = await readPathScope(KEYS[scope]);
+      if (value === 'failed') {
+        // A failed read is not "no Path": marking it lets analyzePathChange skip the scope
+        // instead of reporting a false "PATH was emptied" (or a false restoration).
+        snap.failed ??= {};
+        snap.failed[scope] = true;
+      } else {
+        snap[scope] = value;
       }
     }
     return snap;
   },
   async restore(scope, value) {
     await runReg(['add', KEYS[scope], '/v', 'Path', '/t', value.type === 'REG_SZ' ? 'REG_SZ' : 'REG_EXPAND_SZ', '/d', value.value, '/f']);
-    // setx broadcasts WM_SETTINGCHANGE so Explorer and new terminals pick up the restored value.
-    await new Promise<void>((resolve) => execFile('setx', ['LOCAL_AGENT_ENV_REFRESH', '1'], { windowsHide: true }, () => resolve()));
-    await runReg(['delete', 'HKCU\\Environment', '/v', 'LOCAL_AGENT_ENV_REFRESH', '/f']).catch(() => undefined);
+    // Broadcast WM_SETTINGCHANGE so Explorer and new terminals pick up the restored value —
+    // without writing (and deleting again) a persistent environment variable like `setx` does.
+    await broadcastEnvironmentChange().catch(() => undefined);
   },
 };
 
@@ -87,6 +145,9 @@ function norm(entry: string): string {
 export function analyzePathChange(before: PathSnapshot, after: PathSnapshot): PathChange[] {
   const changes: PathChange[] = [];
   for (const scope of ['user', 'machine'] as const) {
+    // A scope whose registry read failed on either side has an unknown value: comparing it
+    // would turn a read error into a false verdict ("emptied", "entries removed", ...).
+    if (before.failed?.[scope] || after.failed?.[scope]) continue;
     const b = before[scope];
     const a = after[scope];
     if ((b?.value ?? '') === (a?.value ?? '') && (b?.type ?? '') === (a?.type ?? '')) continue;

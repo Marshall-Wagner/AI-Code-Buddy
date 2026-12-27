@@ -25,6 +25,8 @@ export interface ChatRequest {
   signal?: AbortSignal;
   onText?: (delta: string) => void;
   onReasoning?: (delta: string) => void;
+  /** Each piece of a tool call the model writes (its name and arguments), as it arrives. */
+  onToolCallDelta?: (delta: string) => void;
   /** Asked again after a failure before any of the reply arrived (nothing to undo). */
   onRetry?: (info: RetryInfo) => void;
   /** The reply broke off after part of it arrived and is asked for again: what was shown of it is void. */
@@ -293,7 +295,11 @@ async function readStream(body: AsyncIterable<Uint8Array>, req: ChatRequest, onP
     if (typeof delta.content === 'string' && delta.content) think.push(delta.content);
     if (Array.isArray(delta.tool_calls)) {
       if (delta.tool_calls.length) onProgress();
-      for (const tc of delta.tool_calls) accumulateToolCall(calls, tc);
+      for (const tc of delta.tool_calls) {
+        accumulateToolCall(calls, tc);
+        const piece = `${typeof tc?.function?.name === 'string' ? tc.function.name : ''}${typeof tc?.function?.arguments === 'string' ? tc.function.arguments : ''}`;
+        if (piece) req.onToolCallDelta?.(piece);
+      }
     }
   };
 

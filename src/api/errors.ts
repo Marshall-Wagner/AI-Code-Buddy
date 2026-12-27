@@ -149,6 +149,19 @@ export function friendlyError(err: unknown, where?: { kind: ProviderKind; baseUr
           'That happens when the model is unloaded (after being idle, when another window or app loads a different model, or when its settings change). Load the model again in LM Studio and send the message again.'
       : `${err.message.split('\n', 1)[0]}\nThe server was busy or still loading the model, also when asked again. Wait a moment and send the message again.`;
   }
+  const loadFailed = err instanceof ApiError ? /failed to load model\s*"?([^"\n]+?)"?(?:\.\s|\.?$|\s+error)/i.exec(`${err.message}\n${err.body ?? ''}`) : null;
+  if (loadFailed) {
+    const aborted = /startup was aborted|aborted/i.test(`${(err as ApiError).message}\n${(err as ApiError).body ?? ''}`);
+    return (
+      `${(err as ApiError).message.split('\n', 1)[0]}\n` +
+      `LM Studio could not load ${loadFailed[1].trim()}, the model chosen for this chat. ` +
+      (aborted
+        ? 'An aborted start usually means there was not enough free memory for it (another model is still loaded), or LM Studio stopped the load. '
+        : 'It may not fit into the free memory, or the model files may be damaged or not supported by this LM Studio version. ') +
+      'Every message asks LM Studio for the model chosen in the model list above the chat: to use another one, pick it there. ' +
+      `Or unload other models in LM Studio and send the message again.${logHint}`
+    );
+  }
   if (code === 'ECONNREFUSED') {
     if (lmStudio && local) {
       return `Cannot connect to ${url} (connection refused). Start the server in LM Studio (Developer tab → Start Server) and check the port. If LM Studio runs on another computer, use that computer's IP address instead of localhost.`;

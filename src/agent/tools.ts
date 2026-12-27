@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import * as fs from 'fs/promises';
+import * as fss from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { ChildProcess, spawn } from 'child_process';
@@ -13,7 +14,7 @@ import { checkPage, findBrowser, PageAction, parseAction } from './browserCheck'
 import { AndroidAction, findAdb, inspectAndroid, inspectWindow, parseAndroidAction } from './appInspect';
 import { screenshotImages } from './png';
 import { pathToFileURL } from 'url';
-import { describePrograms, descendantsOf, isRunning, keepInBackground, killLeftovers, killTree, listProcesses, stopHint } from './processes';
+import { describePrograms, descendantsOf, isRunning, keepInBackground, killLeftovers, killTree, listProcesses, stopHint, trackCommand } from './processes';
 import { checkWebUrl, fetchWebPage, isPrivateHost, isPrivateTarget, WebPage } from './webFetch';
 
 export interface ApprovalRequest {
@@ -408,23 +409,62 @@ function resolveTarget(ctx: ToolContext, input: unknown, defaultToRoot = false):
     abs = path.resolve(ctx.root, p);
   }
   const inside = !!ctx.root && isInside(ctx.root, abs);
-  const rel = inside ? (path.relative(ctx.root!, abs) || '.').split(path.sep).join('/') : abs;
+  const rel = inside ? relativeInside(ctx.root!, abs) : abs;
   return { abs, rel, inside };
 }
 
-function isInside(root: string, abs: string): boolean {
+/**
+ * The real spelling of a path: symlinks, junctions, mapped and subst drives and 8.3 short names resolved.
+ * A path that does not exist (yet) is the real spelling of its nearest existing folder plus the rest, so a
+ * new file is compared the same way as the folder it goes into.
+ */
+export function canonical(p: string): string {
+  const abs = path.resolve(p);
+  const rest: string[] = [];
+  for (let head = abs; ; ) {
+    try {
+      const real = fss.realpathSync.native(head);
+      return rest.length ? path.join(real, ...rest.reverse()) : real;
+    } catch {
+      const parent = path.dirname(head);
+      if (parent === head) return abs;
+      rest.push(path.basename(head));
+      head = parent;
+    }
+  }
+}
+
+function within(root: string, abs: string): string | undefined {
   const r = path.relative(root, abs);
-  return r === '' || (!r.startsWith('..') && !path.isAbsolute(r));
+  return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)) ? r : undefined;
+}
+
+/**
+ * Whether `abs` is in the workspace. The real paths are compared: a symlink in the workspace that points
+ * outside it is outside, and a workspace opened through a link, a mapped drive or a short name still
+ * contains its files whichever way they are written.
+ */
+export function isInside(root: string, abs: string): boolean {
+  return within(canonical(root), canonical(abs)) !== undefined;
+}
+
+/** The workspace-relative path ("src/app.ts") of a path inside the workspace, however it was written. */
+function relativeInside(root: string, abs: string): string {
+  const r = within(root, abs) ?? within(canonical(root), canonical(abs)) ?? path.relative(root, abs);
+  return (r || '.').split(path.sep).join('/');
 }
 
 function samePath(a: string, b: string): boolean {
-  const na = path.normalize(a);
-  const nb = path.normalize(b);
+  const na = canonical(a);
+  const nb = canonical(b);
   return process.platform === 'win32' ? na.toLowerCase() === nb.toLowerCase() : na === nb;
 }
 
 function openDocument(abs: string): vscode.TextDocument | undefined {
-  return vscode.workspace.textDocuments.find((d) => d.uri.scheme === 'file' && samePath(d.uri.fsPath, abs));
+  // Most open documents are spelled the same way: compare plainly first, resolve links only if needed.
+  const plain = (p: string) => (process.platform === 'win32' ? path.normalize(p).toLowerCase() : path.normalize(p));
+  const files = vscode.workspace.textDocuments.filter((d) => d.uri.scheme === 'file');
+  return files.find((d) => plain(d.uri.fsPath) === plain(abs)) ?? files.find((d) => samePath(d.uri.fsPath, abs));
 }
 
 function isNotFound(e: unknown): boolean {
@@ -444,17 +484,20 @@ async function readText(abs: string): Promise<string> {
   return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
 }
 
-async function writeText(abs: string, content: string): Promise<void> {
+/** Writes `content` to `abs`; returns true when an open editor tab already held unsaved user edits that this write also saved. */
+async function writeText(abs: string, content: string): Promise<boolean> {
   const doc = openDocument(abs);
   if (doc) {
+    const hadDirtyEdits = doc.isDirty;
     const edit = new vscode.WorkspaceEdit();
     edit.replace(doc.uri, new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), content);
     if (!(await vscode.workspace.applyEdit(edit))) throw new Error('VS Code refused to apply the edit.');
     await doc.save();
-    return;
+    return hadDirtyEdits;
   }
   await fs.mkdir(path.dirname(abs), { recursive: true });
   await fs.writeFile(abs, content, 'utf8');
+  return false;
 }
 
 function rejected(kind: ApprovalKind, a: ApprovalResult): ToolOutcome {
@@ -662,7 +705,7 @@ async function findSymbolTool(args: Record<string, unknown>, ctx: ToolContext): 
     .slice(0, 40)
     .map((s) => {
       const file = s.location!.uri.fsPath;
-      const rel = ctx.root && isInside(ctx.root, file) ? path.relative(ctx.root, file).split(path.sep).join('/') : file;
+      const rel = ctx.root && isInside(ctx.root, file) ? relativeInside(ctx.root, file) : file;
       return `${SYMBOL_KINDS[s.kind] ?? 'symbol'} ${s.name}${s.containerName ? ` (in ${s.containerName})` : ''}: ${rel}:${s.location!.range.start.line + 1}`;
     });
   return withFeedback({ output: `${lines.length} match${lines.length === 1 ? '' : 'es'} for "${query}":\n${lines.join('\n')}` }, approval);
@@ -842,8 +885,8 @@ async function writeFileTool(args: Record<string, unknown>, ctx: ToolContext): P
     },
   });
   if (!approval.approved) return rejected('write', approval);
-  await writeText(t.abs, content);
-  return withFeedback({ output: `${exists ? 'Updated' : 'Created'} ${t.rel} (${countLines(content)} lines).` }, approval);
+  const alsoSaved = await writeText(t.abs, content);
+  return withFeedback({ output: `${exists ? 'Updated' : 'Created'} ${t.rel} (${countLines(content)} lines).${alsoSaved ? ' Note: the file was open with unsaved changes of yours, which this write also saved.' : ''}` }, approval);
 }
 
 async function replaceInFileTool(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutcome> {
@@ -894,8 +937,8 @@ async function replaceInFileTool(args: Record<string, unknown>, ctx: ToolContext
     diff: { target: vscode.Uri.file(t.abs), original, proposed: updated, title: `${path.basename(t.abs)}: proposed edit (AI Code Buddy)` },
   });
   if (!approval.approved) return rejected('write', approval);
-  await writeText(t.abs, updated);
-  return withFeedback({ output: `Edited ${t.rel}: replaced ${replaced} occurrence${replaced === 1 ? '' : 's'}.` }, approval);
+  const alsoSaved = await writeText(t.abs, updated);
+  return withFeedback({ output: `Edited ${t.rel}: replaced ${replaced} occurrence${replaced === 1 ? '' : 's'}.${alsoSaved ? ' Note: the file was open with unsaved changes of yours, which this edit also saved.' : ''}` }, approval);
 }
 
 /** Finds `needle` line by line ignoring trailing whitespace; returns the range only for a unique match. */
@@ -1257,6 +1300,8 @@ function runShell(command: string, cwd: string, ctx: ToolContext): Promise<Shell
       done({ output: `Failed to start the command: ${(e as Error).message}` });
       return;
     }
+    // Stopped with VS Code if it closes while the command runs.
+    trackCommand(child, startedAt);
     const collector = new OutputCollector(ctx.maxOutputChars);
     let settled = false;
     const onData = (b: Buffer) => {
@@ -1292,7 +1337,7 @@ function runShell(command: string, cwd: string, ctx: ToolContext): Promise<Shell
     const stop = (reason: string) => {
       if (stopReason || settled) return;
       stopReason = reason;
-      if (!shellEnded) killTree(child);
+      if (!shellEnded) void killTree(child);
       // A program whose shell has ended is not found through the shell: look it up (Windows) or stop its group.
       later(shellEnded ? 0 : 1_500, () => {
         if (!settled && child.pid) void killLeftovers(child.pid, startedAt);

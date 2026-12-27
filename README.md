@@ -4,7 +4,7 @@ A coding agent for VS Code and VSCodium, in the style of Cline. It works with LM
 
 What it does:
 
-- Chat in the sidebar, with streaming replies and collapsible reasoning output
+- Chat in the sidebar, with streaming replies, collapsible reasoning output and the model's speed in tokens per second
 - Read, search and edit files and run commands, asking for your approval first unless you allow it
 - Plan, Act and Chat modes, each with its own model if you want
 - Detect each model's context window and compact the conversation before it fills up
@@ -16,9 +16,9 @@ What it does:
 
 ## Install
 
-Download ai-code-buddy-1.4.0.vsix from the Releases page and install it:
+Download ai-code-buddy-1.4.1.vsix from the Releases page and install it:
 
-    codium --install-extension ai-code-buddy-1.4.0.vsix   # or: code --install-extension ...
+    codium --install-extension ai-code-buddy-1.4.1.vsix   # or: code --install-extension ...
 
 Then reload every open window with Developer: Reload Window.
 
@@ -78,7 +78,7 @@ The first LM Studio connection you save replaces the built-in "LM Studio (local)
 
 Network failures are retried automatically. Model lists are requested up to three times if the connection drops, is refused or doesn't answer within 10 seconds, and 502, 503 and 504 responses (LM Studio sends these while it loads a model) are retried as well. If the server can't be reached at all, the model list is fetched again in the background after 10 seconds, 30 seconds, one minute and two minutes. When localhost fails, 127.0.0.1 is tried, which gets around a common IPv4/IPv6 problem on Windows.
 
-A chat request has no time limit once it's connected, because a server can take a long time before it starts answering: when it loads a model, reads a long prompt, or works on requests from other windows or other users first. Several requests to the same LM Studio model at once are fine; each one waits its turn, or LM Studio answers them side by side if parallel requests are turned on there. While nothing has arrived yet, the reply shows how long it has waited. Only the connection itself has to open within 30 seconds, and a request is given up if nothing at all arrives for 30 minutes.
+A chat request has no time limit once it's connected, because a server can take a long time before it starts answering: when it loads a model, reads a long prompt, or works on requests from other windows or other users first. Several requests to the same LM Studio model at once are fine; each one waits its turn, or LM Studio answers them side by side if parallel requests are turned on there. While nothing has arrived yet, the cursor of the reply says "Thinking…", and after 10 seconds the reply shows how long it has waited. Once the model writes, the cursor shows how fast, for example "35 tokens/s", counted from its first token, and whether it is writing its thinking, a tool call or the answer. Only the connection itself has to open within 30 seconds, and a request is given up if nothing at all arrives for 30 minutes.
 
 A chat request is sent again, up to six times with waits of about 1, 2, 4, 8 and 16 seconds, when:
 

@@ -32,6 +32,8 @@ type Reply =
       breakOff?: boolean;
       /** Nothing is sent for this long first (a request waiting in the server's queue). */
       delayMs?: number;
+      /** Sent a few characters at a time with this pause between them, like a model writing token by token. */
+      tokenDelayMs?: number;
     }
   | { error: string; status?: number };
 /** Simulates DeepSeek: with tools, every assistant message must carry reasoning_content. */
@@ -106,6 +108,27 @@ before(async () => {
         }),
       );
       chunks.push({ choices: [{ delta: {}, finish_reason: reply.tools?.length ? 'tool_calls' : 'stop' }] });
+      if (reply.tokenDelayMs) {
+        // Token by token: each text and each tool call's arguments in pieces of 4 characters.
+        const pieces = (s: string) => s.match(/[\s\S]{1,4}/g) ?? [];
+        const slow: unknown[] = [];
+        for (const c of chunks as any[]) {
+          const d = c.choices[0].delta;
+          const tc = d.tool_calls?.[0];
+          if (d.reasoning_content) for (const p of pieces(d.reasoning_content)) slow.push({ choices: [{ delta: { reasoning_content: p } }] });
+          else if (d.content) for (const p of pieces(d.content)) slow.push({ choices: [{ delta: { content: p } }] });
+          else if (tc) {
+            slow.push({ choices: [{ delta: { tool_calls: [{ ...tc, function: { name: tc.function.name, arguments: '' } }] } }] });
+            for (const p of pieces(tc.function.arguments)) slow.push({ choices: [{ delta: { tool_calls: [{ index: tc.index, function: { arguments: p } }] } }] });
+          } else slow.push(c);
+        }
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        for (const c of [...slow, { choices: [], usage }]) {
+          res.write(`data: ${JSON.stringify(c)}\n\n`);
+          await new Promise((r) => setTimeout(r, reply.tokenDelayMs));
+        }
+        return void res.end('data: [DONE]\n\n');
+      }
       return send(200, sseOf(chunks, usage), 'text/event-stream');
     });
   });
@@ -284,6 +307,79 @@ test('the first LM Studio connection replaces the localhost placeholder; wizard 
   assert.ok(posted.filter((m) => m.type === 'modelList').at(-1).error);
   assert.ok(logs.some((l) => l.startsWith('[models] ') && /127\.0\.0\.1:9/.test(l)), logs.join('\n'));
   agent.dispose();
+});
+
+test('a model chosen in Models and setup stays chosen: switching connections, saving the connection or a late pick do not bring the old one back', async () => {
+  const { agent, profiles, posted } = await makeAgent();
+  await profiles.upsert({ id: 'u', name: 'Other', kind: 'openai', baseUrl: `${base}/v1`, model: 'other-model' });
+  const inUse = () => posted.filter((m) => m.type === 'state' || m.type === 'init').at(-1).state.activeModel;
+
+  await agent.saveModelSetup({ act: { profileId: 't', model: 'new-model' }, separatePlan: false, fallbackEnabled: false, fallbackAfter: 3 });
+  assert.equal(inUse(), 'new-model');
+  assert.equal(profiles.get('t')!.model, 'new-model', 'the connection remembers the new model');
+
+  // Before 1.4.1 the connection still remembered the old model, and these brought it back.
+  await agent.selectProfile('u');
+  assert.equal(inUse(), 'other-model');
+  await agent.selectProfile('t');
+  assert.equal(inUse(), 'new-model');
+  await agent.saveProfile({ id: 't', name: 'Test', kind: 'openai', baseUrl: `${base}/v1/` });
+  assert.equal(inUse(), 'new-model', 'the same server written with a trailing slash keeps its model');
+
+  script = [{ text: 'Hi.' }];
+  await agent.send('Hello');
+  assert.equal(chatRequests.at(-1).model, 'new-model');
+
+  // A pick that arrives while a step is still finishing is taken over afterwards, not dropped.
+  (agent as any).busy = true;
+  await agent.selectModel('later-model');
+  assert.equal(inUse(), 'new-model');
+  (agent as any).setBusy(false);
+  await within(5_000, () => inUse() === 'later-model', 'the late pick to be taken over');
+  agent.dispose();
+});
+
+test('while a reply streams in, its cursor tells what the model writes and how fast; the speed goes when the reply is done', async () => {
+  fs.writeFileSync(path.join(workdir, 'speed.txt'), 'hello');
+  const { agent, posted } = await makeAgent();
+  script = [
+    { reasoning: 'Let me look at the file first, and then I will answer the question about it.', tools: [{ name: 'read_file', args: { path: 'speed.txt' } }], tokenDelayMs: 40 },
+    { text: 'The file says hello. That is all there is in it: one word, nothing more and nothing less.', tokenDelayMs: 40 },
+  ];
+  await agent.send('What is in speed.txt?');
+  const updates = posted.filter((m) => m.type === 'item/update' && 'writing' in m.patch);
+  const fast = (writing: string) => updates.find((m) => m.patch.writing === writing && m.patch.speed > 0);
+  for (const writing of ['thinking', 'tool', 'answer']) {
+    const u = fast(writing);
+    assert.ok(u, `a speed while writing ${writing}: ${JSON.stringify(updates.map((m) => m.patch))}`);
+    // One piece every 40 ms (a little more on a busy computer): about 25 tokens per second.
+    assert.ok(u.patch.speed > 5 && u.patch.speed < 80, `${writing}: ${u.patch.speed} tokens/s`);
+  }
+  const answer = fast('answer').id;
+  const last = posted.filter((m) => m.type === 'item/update' && m.id === answer).at(-1);
+  assert.equal(last.patch.streaming, false);
+  assert.ok('speed' in last.patch && last.patch.speed === undefined && last.patch.writing === undefined, 'the finished reply has no speed');
+  agent.dispose();
+});
+
+test('connections saved without a name: a remote LM Studio is not called "(local)", and a name in use gets the address', () => {
+  const { defaultConnectionName } = require('../agent/agent') as typeof import('../agent/agent');
+  const placeholder = { id: 'lmstudio-local', name: 'LM Studio (local)', kind: 'lmstudio' as const, baseUrl: 'http://localhost:1234/v1' };
+  assert.equal(defaultConnectionName('lmstudio', 'http://localhost:1234/v1', 'LM Studio (local)', [], undefined), 'LM Studio (local)');
+  assert.equal(defaultConnectionName('lmstudio', 'https://lm.example.com/v1', 'LM Studio (local)', [placeholder], undefined), 'LM Studio (lm.example.com)');
+  assert.equal(defaultConnectionName('lmstudio', 'http://localhost:4321/v1', 'LM Studio (local)', [placeholder], undefined), 'LM Studio (localhost:4321)');
+  // Saving the placeholder itself again keeps its name.
+  assert.equal(defaultConnectionName('lmstudio', 'http://localhost:1234/v1', 'LM Studio (local)', [placeholder], 'lmstudio-local'), 'LM Studio (local)');
+  assert.equal(defaultConnectionName('openai', 'https://api.deepseek.com', 'DeepSeek', [], undefined), 'DeepSeek');
+});
+
+test('LM Studio that cannot load the chosen model: the message names it and says where to pick another', () => {
+  const { friendlyError, ApiError } = require('../api/errors') as typeof import('../api/errors');
+  const msg = friendlyError(new ApiError('HTTP 400: Failed to load model "qwen-big-a3b". Error: Engine protocol startup was aborted.', 400), { kind: 'lmstudio', baseUrl: 'https://lm.example.com/v1' });
+  assert.match(msg, /^HTTP 400: Failed to load model "qwen-big-a3b"/);
+  assert.match(msg, /could not load qwen-big-a3b, the model chosen for this chat/);
+  assert.match(msg, /not enough free memory/);
+  assert.match(msg, /model list above the chat/);
 });
 
 test('agent compacts automatically when the context fills up', async () => {
@@ -2125,7 +2221,7 @@ test('long chats: older tool cards are shortened in memory and in the view, whil
 // ---------------------------------------------------------------------------------------------
 // Commands that keep running
 
-const { backgroundCount, stopBackgroundCommands } = require('../agent/processes') as typeof import('../agent/processes');
+const { backgroundCount, stopAllCommands } = require('../agent/processes') as typeof import('../agent/processes');
 
 /** Like a Java server: logs until stopped and ignores a closed output (Java's System.out does), so it never ends by itself. */
 function serverScript(): string {
@@ -2189,7 +2285,7 @@ test('a command whose shell ends while a program it started keeps the output ope
   assert.ok(isAlive(pid), 'the program was left running');
   assert.equal(backgroundCount(), 1);
   // When VS Code closes the extension, programs left running are stopped.
-  await stopBackgroundCommands();
+  await stopAllCommands();
   await within(10_000, () => !isAlive(pid), 'the program to stop');
   assert.equal(backgroundCount(), 0);
   agent.dispose();
@@ -2223,6 +2319,50 @@ test('"Stop command" stops a running command and the task goes on', async () => 
   agent.dispose();
 });
 
+test('VS Code closing the extension in the middle of a command stops the programs that command started', async () => {
+  // Before 1.4.1 only commands left running were stopped: deactivate returned at once, VS Code ended the
+  // extension host, which ended the shell, and the program the shell had started kept running.
+  const { agent } = await makeAgent(undefined, {}, quietPathIO, { commandExitGraceMs: 120_000 });
+  const file = serverScript();
+  script = [{ tools: [{ name: 'run_command', args: { command: `node "${file}"` } }] }];
+  const done = agent.send('Run the server');
+  const pid = await within(20_000, () => findServer(file), 'the server to start');
+  assert.equal(backgroundCount(), 0, 'the command is not one left running');
+  await stopAllCommands();
+  await within(10_000, () => !isAlive(pid), 'the program to stop');
+  agent.cancel();
+  await done;
+  agent.dispose();
+});
+
+test('paths: a workspace opened through a junction holds its files, new ones too; a link in it that points outside is outside', () => {
+  const { isInside } = require('../agent/tools') as typeof import('../agent/tools');
+  const real = fs.mkdtempSync(path.join(os.tmpdir(), 'acb-real-'));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'acb-outside-'));
+  const link = `${real}-link`;
+  try {
+    fs.mkdirSync(path.join(real, 'src'));
+    fs.symlinkSync(real, link, 'junction');
+    fs.symlinkSync(outside, path.join(real, 'escape'), 'junction');
+    assert.ok(isInside(link, path.join(real, 'src', 'new.ts')), 'a new file, the workspace opened through the link');
+    assert.ok(isInside(real, path.join(link, 'src', 'new', 'deeper.ts')), 'a new file in a new folder, written through the link');
+    assert.ok(isInside(link, path.join(link, 'src')));
+    assert.ok(!isInside(real, path.join(real, 'escape', 'secret.txt')), 'a link in the workspace that points outside');
+    assert.ok(!isInside(real, path.join(outside, 'x.txt')));
+  } finally {
+    // The links themselves, never what they point to.
+    for (const p of [path.join(real, 'escape'), link]) {
+      try {
+        fs.unlinkSync(p);
+      } catch {
+        fs.rmdirSync(p);
+      }
+    }
+    fs.rmSync(real, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
 test('"Continue while running" lets the task go on while the command keeps running', async () => {
   const { agent, posted } = await makeAgent();
   const file = serverScript();
@@ -2238,7 +2378,7 @@ test('"Continue while running" lets the task go on while the command keeps runni
   assert.ok(posted.some((m) => m.type === 'item/update' && m.patch.text === 'Going on.'));
   const pid = findServer(file)!;
   assert.ok(pid && isAlive(pid));
-  await stopBackgroundCommands();
+  await stopAllCommands();
   await within(10_000, () => !isAlive(pid), 'the program to stop');
   agent.dispose();
 });

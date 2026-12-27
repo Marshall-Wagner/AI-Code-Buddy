@@ -85,11 +85,30 @@ export function isRunning(child: ChildProcess): boolean {
   return child.exitCode === null && child.signalCode === null;
 }
 
-/** Stops a live shell and everything it started (that is still connected to it). */
-export function killTree(child: ChildProcess): void {
+/** taskkill by absolute path: System32 is not always on PATH. */
+function taskkillPath(): string {
+  return path.join(process.env.SystemRoot ?? process.env.SYSTEMROOT ?? 'C:\\Windows', 'System32', 'taskkill.exe');
+}
+
+/** Ends these processes and everything they started (Windows); resolves when taskkill is done. */
+function taskkill(pids: number[]): Promise<boolean> {
+  const unique = [...new Set(pids.filter((p) => p > 0))].slice(0, 500);
+  if (!unique.length) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const tk = spawn(taskkillPath(), ['/T', '/F', ...unique.flatMap((p) => ['/PID', String(p)])], { windowsHide: true, stdio: 'ignore' });
+    tk.on('error', () => resolve(false));
+    tk.on('close', () => resolve(true));
+  });
+}
+
+/**
+ * Stops a live shell and everything it started (that is still connected to it). Resolves when the stop
+ * was carried out (on Windows: when taskkill is done), so a caller that is about to exit can wait for it.
+ */
+export async function killTree(child: ChildProcess): Promise<void> {
   if (!child.pid) return;
   if (process.platform === 'win32') {
-    spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }).on('error', () => child.kill());
+    if (!(await taskkill([child.pid]))) child.kill();
   } else {
     try {
       process.kill(-child.pid, 'SIGTERM');
@@ -110,12 +129,7 @@ export async function killLeftovers(rootPid: number, startedAt: number): Promise
     return;
   }
   const pids = descendantsOf(await listProcesses(), rootPid, startedAt).map((p) => p.pid);
-  if (!pids.length) return;
-  await new Promise<void>((resolve) => {
-    const tk = spawn('taskkill', ['/T', '/F', ...pids.flatMap((p) => ['/PID', String(p)])], { windowsHide: true, stdio: 'ignore' });
-    tk.on('error', () => resolve());
-    tk.on('close', () => resolve());
-  });
+  await taskkill(pids);
 }
 
 /** How to stop the given processes by hand (for the model). */
@@ -134,35 +148,70 @@ export function describePrograms(programs: ProcessInfo[]): { text: string; count
 }
 
 // ---------------------------------------------------------------------------------------------
-// Commands left running in the background
+// Everything this window has running: stopped when VS Code closes the extension
 
-interface Background {
+interface Tracked {
   child: ChildProcess;
   startedAt: number;
+  /** POSIX: it leads its own process group (spawned detached), which is stopped as a whole. */
+  group: boolean;
+  /** It keeps running after its tool call finished. */
+  background: boolean;
 }
 
-const background = new Set<Background>();
+const tracked = new Map<ChildProcess, Tracked>();
 
-/** Remembers a command that keeps running after its tool call finished, to stop it when VS Code closes. */
-export function keepInBackground(child: ChildProcess, startedAt: number): void {
-  const entry = { child, startedAt };
-  background.add(entry);
+/**
+ * Remembers a program from its start until its output closes, so it is stopped when VS Code closes the
+ * extension, also in the middle of a tool call. `group`: it was spawned detached (POSIX process group).
+ */
+export function trackCommand(child: ChildProcess, startedAt: number, group = true): void {
+  if (!child.pid || tracked.has(child)) return;
+  tracked.set(child, { child, startedAt, group, background: false });
   // Its output closes when every program holding it has ended.
-  child.once('close', () => background.delete(entry));
+  child.once('close', () => tracked.delete(child));
+}
+
+/** Remembers a command that keeps running after its tool call finished. */
+export function keepInBackground(child: ChildProcess, startedAt: number): void {
+  trackCommand(child, startedAt);
+  const entry = tracked.get(child);
+  if (entry) entry.background = true;
 }
 
 export function backgroundCount(): number {
-  return background.size;
+  return [...tracked.values()].filter((t) => t.background).length;
 }
 
-/** Stops every command that was left running (called when the extension is deactivated). */
-export async function stopBackgroundCommands(): Promise<void> {
-  const entries = [...background];
-  background.clear();
-  await Promise.all(
-    entries.map(async ({ child, startedAt }) => {
-      if (isRunning(child)) killTree(child);
-      if (child.pid) await killLeftovers(child.pid, startedAt);
-    }),
-  );
+/**
+ * Stops every program this window started that still runs: commands left running, background processes,
+ * a command or page check in the middle of its tool call. Called when the extension is deactivated:
+ * VS Code waits at most 5 seconds and then ends the extension host, which ends the shells it started
+ * but not the programs those started, so this is quick and waits for every stop it starts.
+ */
+export async function stopAllCommands(): Promise<void> {
+  const entries = [...tracked.values()];
+  tracked.clear();
+  if (!entries.length) return;
+  if (process.platform !== 'win32') {
+    const signal = (t: Tracked, sig: NodeJS.Signals) => {
+      try {
+        if (t.group && t.child.pid) process.kill(-t.child.pid, sig);
+        else t.child.kill(sig);
+      } catch {
+        // Already gone.
+      }
+    };
+    entries.forEach((t) => signal(t, 'SIGTERM'));
+    await new Promise((r) => setTimeout(r, 300));
+    entries.forEach((t) => signal(t, 'SIGKILL'));
+    return;
+  }
+  // The live ones with everything still connected to them, at once.
+  const ended = entries.filter((t) => !isRunning(t.child));
+  await taskkill(entries.filter((t) => isRunning(t.child)).map((t) => t.child.pid!));
+  // A shell that had ended left programs that taskkill cannot find through it: look them up by parent id.
+  if (!ended.length) return;
+  const all = await listProcesses();
+  await taskkill(ended.flatMap((t) => descendantsOf(all, t.child.pid!, t.startedAt).map((p) => p.pid)));
 }

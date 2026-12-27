@@ -106,6 +106,7 @@ import {
 } from '../pricing';
 import { MistakeTracker } from './mistakes';
 import { LoopGuard, LOOP_WINDOW } from './loopGuard';
+import { SpeedMeter } from './speed';
 import { ProcessManager } from './backgroundProcesses';
 import { EMPTY_CONTEXT, loadProjectContext, ProjectContext, readSkill } from './projectContext';
 import { analyzePathChange, describePathChange, PathGuardIO, pathModifyingCommand, PathSnapshot, windowsPathIO } from './pathGuard';
@@ -575,9 +576,12 @@ export class Agent implements vscode.Disposable {
       return;
     }
     await this.profiles.setModelSetup(next);
-    for (const slot of [next.act, next.plan, next.fallback]) {
+    // Each connection remembers the model chosen for it (the Act model last, so it wins): switching
+    // connections in the header, or saving a connection, brings that model back. Remembering only when
+    // none was remembered yet left the old model there, and it came back after the next switch or save.
+    for (const slot of [next.fallback, next.plan, next.act]) {
       const p = slot && this.profiles.get(slot.profileId);
-      if (p && slot && !p.model) await this.profiles.upsert({ ...p, model: slot.model });
+      if (p && slot && p.model !== slot.model) await this.profiles.upsert({ ...p, model: slot.model });
     }
     await this.profiles.setActive(next.act.profileId);
     this.onSelectionChanged();
@@ -1184,14 +1188,25 @@ export class Agent implements vscode.Disposable {
     else await this.postState(); // reset the dropdown
   }
 
-  /** Header model dropdown: the model for the current mode. */
+  /**
+   * Header model dropdown: the model for the current mode. Chosen while a step is still finishing (the
+   * dropdown was not disabled yet), it is taken over when the agent is idle instead of being dropped.
+   */
   async selectModel(model: string): Promise<void> {
+    if (this.busy) {
+      this.pendingModel = model;
+      return;
+    }
+    this.pendingModel = undefined;
     const p = this.currentProfile();
-    if (this.busy || p.model === model) return;
+    if (p.model === model) return;
     await this.setCurrentSlot({ profileId: p.id, model });
     this.onSelectionChanged();
     await this.postState();
   }
+
+  /** A model chosen while the agent was busy (see selectModel). */
+  private pendingModel: string | undefined;
 
   async saveProfile(form: ProfileForm, apiKey?: string, clearKey?: boolean, copyKeyFrom?: string): Promise<void> {
     if (this.busy) {
@@ -1203,7 +1218,11 @@ export class Agent implements vscode.Disposable {
       const baseUrl = (form.baseUrl ?? '').trim();
       resolveEndpoint(kind, baseUrl); // validates the URL
       const existing = form.id ? this.profiles.list().find((p) => p.id === form.id) : undefined;
-      const sameServer = !!existing && existing.baseUrl === baseUrl && existing.kind === kind;
+      // "http://host:1234/v1/" and "http://HOST:1234/v1" are the same server: its model stays chosen.
+      const sameServer = !!existing && existing.kind === kind && sameBaseUrl(existing.baseUrl, baseUrl);
+      // The model in use with this connection (the current mode's), else the one it remembers.
+      const slot = this.slotRole() === 'plan' ? this.profiles.modelSetup().plan : this.profiles.modelSetup().act;
+      const keptModel = sameServer ? (slot?.profileId === existing!.id && slot.model ? slot.model : existing!.model) : undefined;
       const override = Number(form.contextWindowOverride);
       const preset = findPreset(form.preset);
       // The first LM Studio connection the user saves replaces the built-in "LM Studio (local)" placeholder,
@@ -1211,10 +1230,10 @@ export class Agent implements vscode.Disposable {
       const replacesPlaceholder = !existing && kind === 'lmstudio' && this.profiles.onlyPlaceholder();
       const profile: ProviderProfile = {
         id: existing?.id ?? (replacesPlaceholder ? DEFAULT_PROFILE.id : `p${Date.now().toString(36)}`),
-        name: form.name?.trim() || preset?.label || (kind === 'lmstudio' ? 'LM Studio' : 'OpenAI-compatible server'),
+        name: form.name?.trim() || defaultConnectionName(kind, baseUrl, preset?.label, this.profiles.list(), existing?.id ?? (replacesPlaceholder ? DEFAULT_PROFILE.id : undefined)),
         kind,
         baseUrl,
-        model: sameServer ? existing!.model : undefined,
+        model: keptModel,
         contextWindowOverride: Number.isFinite(override) && override > 0 ? Math.floor(override) : undefined,
         // Provider quirks follow the preset as long as the address is the preset's address.
         assumedContextWindow: preset && preset.baseUrl === baseUrl ? preset.assumedContextWindow : undefined,
@@ -1578,6 +1597,7 @@ export class Agent implements vscode.Disposable {
   private setBusy(busy: boolean): void {
     this.busy = busy;
     void this.postState();
+    if (!busy && this.pendingModel) void this.selectModel(this.pendingModel);
   }
 
   // ------------------------------------------------------------------------------------------
@@ -1672,10 +1692,28 @@ export class Agent implements vscode.Disposable {
       const messages: ChatMessage[] = [{ role: 'system', content: system }, ...this.history];
 
       let reply = this.addItem<UiAssistant>({ type: 'assistant', text: '', reasoning: '', streaming: true });
+      // Next to the cursor: what the model writes now, and how fast (counted from its first token). Sent when
+      // that changes, at most twice a second.
+      let meter = new SpeedMeter();
+      let shown: Pick<UiAssistant, 'writing' | 'speed'> = {};
+      let shownAt = 0;
+      const counted = (writing: NonNullable<UiAssistant['writing']>, delta: string) => {
+        meter.add(delta);
+        const now = Date.now();
+        if (writing === shown.writing && now - shownAt < 500) return;
+        const perSecond = meter.perSecond();
+        const speed = perSecond === undefined ? undefined : Math.round(perSecond * 10) / 10;
+        if (writing === shown.writing && speed === shown.speed) return;
+        shown = { writing, speed };
+        shownAt = now;
+        this.updateItem(reply.id, { writing, speed });
+      };
       // After a retry the reply starts over below the notice about it, so the chat reads in order.
       const freshReply = () => {
         this.removeItem(reply.id);
         reply = this.addItem<UiAssistant>({ type: 'assistant', text: '', reasoning: '', streaming: true });
+        meter = new SpeedMeter();
+        shown = {};
       };
       const waitText = (ms: number) => (ms >= 1000 ? ` in ${Math.round(ms / 1000)}s` : '');
       let loggedWait = 0;
@@ -1688,8 +1726,15 @@ export class Agent implements vscode.Disposable {
           maxTokens: settings.maxOutputTokens || undefined,
           temperature: settings.temperature,
           signal,
-          onText: (d) => this.appendItem(reply.id, 'text', d),
-          onReasoning: (d) => this.appendItem(reply.id, 'reasoning', d),
+          onText: (d) => {
+            this.appendItem(reply.id, 'text', d);
+            counted('answer', d);
+          },
+          onReasoning: (d) => {
+            this.appendItem(reply.id, 'reasoning', d);
+            counted('thinking', d);
+          },
+          onToolCallDelta: (d) => counted('tool', d),
           onRetry: (info) => {
             this.logRetry(`request to ${profile.name}`, info);
             this.addNotice('info', `${profile.name} did not answer (${info.error}). Asking again${waitText(info.delayMs)} (try ${info.attempt + 1} of ${info.attempts})…`);
@@ -1746,7 +1791,7 @@ export class Agent implements vscode.Disposable {
           content = parsed.rest;
         }
       }
-      if (content || reasoning) this.updateItem(reply.id, { text: content, reasoning, streaming: false, waiting: undefined });
+      if (content || reasoning) this.updateItem(reply.id, { text: content, reasoning, streaming: false, waiting: undefined, writing: undefined, speed: undefined });
       else this.removeItem(reply.id);
 
       // Reasoning stays in the history only for servers that require it back (DeepSeek, Z.ai); it costs context.
@@ -2249,7 +2294,7 @@ export class Agent implements vscode.Disposable {
     const item = this.itemIndex.get(id) as UiAssistant | undefined;
     const text = item ? splitReasoning(item.text).content : '';
     if (item && (text || item.reasoning)) {
-      this.updateItem(id, { streaming: false });
+      this.updateItem(id, { streaming: false, waiting: undefined, writing: undefined, speed: undefined });
       if (text) {
         this.history.push({
           role: 'assistant',
@@ -4090,6 +4135,37 @@ export class Agent implements vscode.Disposable {
     await this.historyStore.clear(this.taskId);
     await this.postHistory();
   }
+}
+
+/** Two base URLs of the same server: letter case of scheme and host, a default port and a trailing slash do not count. */
+export function sameBaseUrl(a: string, b: string): boolean {
+  const norm = (s: string) => {
+    try {
+      const u = new URL(s.trim());
+      return `${u.protocol}//${u.host}${u.pathname.replace(/\/+$/, '')}${u.search}`.toLowerCase();
+    } catch {
+      return s.trim().replace(/\/+$/, '').toLowerCase();
+    }
+  };
+  return norm(a) === norm(b);
+}
+
+/**
+ * The name of a connection saved without one. The preset's label, except that an LM Studio on another
+ * computer is not called "(local)", and a name another connection already has gets the server's address,
+ * so the two can be told apart in the header.
+ */
+export function defaultConnectionName(kind: ProviderProfile['kind'], baseUrl: string, presetLabel: string | undefined, others: ProviderProfile[], selfId?: string): string {
+  let host = '';
+  try {
+    host = new URL(baseUrl).host;
+  } catch {
+    // Not a URL: the plain name.
+  }
+  let name = presetLabel || (kind === 'lmstudio' ? 'LM Studio' : 'OpenAI-compatible server');
+  if (kind === 'lmstudio' && host && !isLocalUrl(baseUrl)) name = `LM Studio (${host})`;
+  const taken = others.some((p) => p.id !== selfId && p.name.toLowerCase() === name.toLowerCase());
+  return taken && host && !name.includes(host) ? `${name.replace(/\s*\([^)]*\)$/, '')} (${host})` : name;
 }
 
 function samePath(a: string | undefined, b: string | undefined): boolean {
