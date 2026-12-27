@@ -82,10 +82,20 @@ export function substitutionsInDoubleQuotes(line: string): string[] {
       out.push(line.slice(i + 2, j));
       i = j;
     } else if (inDouble && ch === '`') {
-      const end = line.indexOf('`', i + 1);
-      if (end < 0) break;
-      out.push(line.slice(i + 1, end));
-      i = end;
+      // Scan for the closing backtick, skipping escaped characters (\` and \\):
+      // a plain indexOf would end the substitution at an escaped backtick and misread the rest.
+      let j = i + 1;
+      while (j < line.length) {
+        if (line[j] === '\\' && j + 1 < line.length) {
+          j += 2;
+          continue;
+        }
+        if (line[j] === '`') break;
+        j++;
+      }
+      if (j >= line.length) break;
+      out.push(line.slice(i + 1, j));
+      i = j;
     }
   }
   return out;
