@@ -423,6 +423,30 @@ A path can be relative to the workspace folder or absolute, and needs no quotes 
 
 All settings are under aiCodeBuddy.\* (Settings > Extensions > AI Code Buddy). They cover the mode, compaction, the default context window, output tokens, temperature, auto-approve, the diff preview, error checks after edits, the Windows PATH guard, tool step and command limits, the command shell, screenshots, the browser for check_page and adb for inspect_app, saving chats, the history size, the system prompt, the times in the chat and the icon. The models for Plan, Act and the fallback are stored with your connection profiles and are changed in the setup wizard.
 
+## Security
+
+AI Code Buddy lets a language model read your files, run commands and open web pages, so much of its design is about what the model may do without you. Version 1.4.4 was checked against the OWASP Top 10 for LLM Applications (2025) and the OWASP Top 10:2025, two lists of the most common security risks in AI applications and web software, and the gaps that turned up were fixed. This is the project's own review of its code and tests, not a certification or an outside audit; OWASP doesn't certify projects.
+
+| Risk (OWASP) | What the extension does |
+|---|---|
+| Prompt injection (LLM01) | The model is told that text in files, command output and web pages is data, not instructions, and web pages start with a note saying so. Risky actions still need your approval, which is the real safeguard. |
+| Sensitive information (LLM02) | API keys are kept in VS Code's secret storage, never in settings, the chat view, the log or saved chats, and a backup holds them only encrypted with your passphrase. Files that usually hold passwords or keys, such as .env files and private keys, always ask before they are read and are left out of searches. |
+| Supply chain (LLM03, A03) | The extension contains no third-party code: everything in the package is its own. |
+| Unsafe output (LLM05, A05) | Replies are shown as escaped text with a small set of Markdown. The chat view runs no inline scripts, loads only its own files and opens only http and https links. The extension's own helper programs (git, reg, taskkill) get fixed arguments, not command lines put together from text. |
+| Excessive agency (LLM06) | File edits, commands and web requests ask by default. Commands that are hard to undo or reach outside your computer, PATH changes and git push ask even when commands are approved automatically, and so do files outside the workspace. The loop guard and the step limit stop an agent that goes round in circles. |
+| Unbounded use (LLM10) | Output tokens, tool steps, retries, command run time and downloads all have limits. |
+| Access control (A01, A02) | The agent works inside the workspace, and a link in it that points outside counts as outside. An untrusted folder runs in restricted mode, and a project's own settings can't turn off approvals or change the shell. |
+| Cryptography (A04) | The chat history and backups are encrypted with AES-256-GCM, under a key derived from your passphrase with scrypt at OWASP's recommended cost. Connections check TLS certificates, and saving a connection that would send an API key over plain http across the internet warns you. |
+| Server-side request forgery (A10) | Addresses on your computer or local network always ask, and redirects are checked again. fetch_url also checks the address when it connects, so a name that suddenly points into your network is refused. The page checker keeps public pages away from your network by the addresses they request. |
+| Privacy | There's no telemetry. Nothing is sent anywhere except to the servers you set up and the pages you approve, and screenshots ask before they go to a cloud provider. |
+
+What this doesn't cover:
+
+- Prompt injection can't be prevented completely, by this or any other tool. An instruction planted in a file or a page may still mislead the model; your approval is what keeps it from acting on it. The more you approve automatically, the more you rely on the model ignoring such text.
+- Files that hold secrets are recognised by their names. A password in an ordinary file, or one that a command prints, reaches the model like any other text.
+- What the agent reads goes to the model, and with a cloud provider that means to the provider.
+- The page checker judges the addresses a page requests by their names. A public name that points into your network isn't caught inside its browser, as it is in fetch_url.
+
 ## Limitations
 
 - Each window works on one task at a time. Earlier chats are in the history. Saved chat files are for reading and archiving; to continue a chat, open it from the history.
