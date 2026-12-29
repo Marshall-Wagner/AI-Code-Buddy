@@ -21,7 +21,7 @@ import {
 } from '../chatExport';
 import { discoverModels, DiscoveryResult, hostOf } from '../api/discovery';
 import { resolveEndpoint } from '../api/endpoint';
-import { errorMessage, extractContextLimit, friendlyError, isContextOverflowError, isLanUrl, isLocalUrl, isToolsUnsupportedError } from '../api/errors';
+import { errorMessage, extractContextLimit, friendlyError, isContextOverflowError, isLanUrl, isLocalUrl, isToolsUnsupportedError, plainHttpKeyWarning } from '../api/errors';
 import { isTransientNetworkError, RetryInfo } from '../api/http';
 import { splitReasoning } from '../api/thinkParser';
 import {
@@ -107,6 +107,7 @@ import {
 import { MistakeTracker } from './mistakes';
 import { LoopGuard, LOOP_WINDOW } from './loopGuard';
 import { SpeedMeter } from './speed';
+import { riskyCommand, secretFileIn } from './commandGuard';
 import { ProcessManager } from './backgroundProcesses';
 import { EMPTY_CONTEXT, loadProjectContext, ProjectContext, readSkill } from './projectContext';
 import { analyzePathChange, describePathChange, PathGuardIO, pathModifyingCommand, PathSnapshot, windowsPathIO } from './pathGuard';
@@ -121,6 +122,7 @@ import {
   HistoryLockedError,
   isEnvelope,
   MIN_PASSPHRASE_LENGTH,
+  needsStrongerKdf,
   unlockEncryption,
   WrongPassphraseError,
 } from '../historyCrypto';
@@ -1257,8 +1259,12 @@ export class Agent implements vscode.Disposable {
       this.post({ type: 'profileSaved', id: profile.id });
       this.post({ type: 'connectionResult', ok: true, message: `Saved "${profile.name}". Loading models…` });
       await this.refreshModels();
-      if (this.modelsError) this.post({ type: 'connectionResult', ok: false, message: this.modelsError });
-      else this.post({ type: 'connectionResult', ok: true, message: `Saved "${profile.name}". ${this.models.length} model(s) available.` });
+      // An API key sent over plain http:// across the internet: said with the result, and logged.
+      const insecure = plainHttpKeyWarning(baseUrl, !!(await this.profiles.apiKey(profile.id)));
+      if (insecure) this.log.appendLine(`[connection] ${profile.name}: ${insecure}`);
+      const note = insecure ? `\n${insecure}` : '';
+      if (this.modelsError) this.post({ type: 'connectionResult', ok: false, message: `${this.modelsError}${note}` });
+      else this.post({ type: 'connectionResult', ok: true, message: `Saved "${profile.name}". ${this.models.length} model(s) available.${note}` });
     } catch (e) {
       this.post({ type: 'connectionResult', ok: false, message: friendlyError(e, { kind, baseUrl: form.baseUrl }) });
     }
@@ -1281,6 +1287,8 @@ export class Agent implements vscode.Disposable {
       if (!result.models.length) {
         lines.push(kind === 'lmstudio' ? 'Download or load a model in LM Studio.' : 'The server returned no chat models.');
       }
+      const insecure = plainHttpKeyWarning(form.baseUrl, !!key);
+      if (insecure) lines.push(insecure);
       this.post({ type: 'connectionResult', ok: true, message: lines.join('\n') });
     } catch (e) {
       const msg = friendlyError(e, { kind, baseUrl: form.baseUrl });
@@ -2399,9 +2407,15 @@ export class Agent implements vscode.Disposable {
       this.updateItem(item.id, { status: 'rejected', output: `Blocked: ${push} is set to "Block" in Auto-approve. The command was not run.` });
       return { output };
     }
-    const warnings = [pathWarning, push && settings.autoApproveGitPush === 'ask' ? `This command publishes changes (${push}).` : undefined].filter(
-      (w): w is string => !!w,
-    );
+    // Destructive or outward-facing commands, and ones that use a file that usually holds secrets, always ask.
+    const risky = command !== undefined ? riskyCommand(command) : undefined;
+    const secretFile = command !== undefined ? secretFileIn(command) : undefined;
+    const warnings = [
+      pathWarning,
+      push && settings.autoApproveGitPush === 'ask' ? `This command publishes changes (${push}).` : undefined,
+      risky ? `This command ${risky}.` : undefined,
+      secretFile ? `This command uses ${secretFile}, a file that usually holds passwords, keys or tokens; what it prints goes to the model.` : undefined,
+    ].filter((w): w is string => !!w);
     // "Auto-approve" covers a command line that is only the push: anything run along with it follows the
     // normal command approval (otherwise `rm -rf src && git push` would slip through).
     const approvalExtras: Partial<ApprovalRequest> = warnings.length
@@ -3923,11 +3937,23 @@ export class Agent implements vscode.Disposable {
     for (let attempt = 0; attempt < 5; attempt++) {
       const pass = await this.askPassphrase(title, attempt ? 'Wrong passphrase. Try again.' : 'Enter the passphrase of your chat history.');
       if (pass === undefined) return undefined;
+      let cipher: import('../historyCrypto').HistoryCipher;
       try {
-        return await unlockEncryption(config, pass);
+        cipher = await unlockEncryption(config, pass);
       } catch (e) {
         if (!(e instanceof WrongPassphraseError)) throw e;
+        continue;
       }
+      // Set up before 1.4.4 with a cheaper scrypt cost: the key is wrapped again with today's (the chats stay as they are).
+      if (needsStrongerKdf(config)) {
+        try {
+          await this.historyStore?.writeEncryptionConfig(await changePassphrase(config, cipher, pass));
+          this.log.appendLine('[history] The passphrase key now uses the stronger scrypt cost of version 1.4.4.');
+        } catch (e) {
+          this.log.appendLine(`[history] Could not strengthen the passphrase key: ${errorMessage(e)}`);
+        }
+      }
+      return cipher;
     }
     void vscode.window.showErrorMessage('Wrong passphrase.');
     return undefined;

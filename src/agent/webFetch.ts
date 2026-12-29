@@ -1,6 +1,11 @@
 /** The fetch_url tool: downloads a web page (or other text) and turns HTML into readable text. */
 import * as dns from 'dns/promises';
+import { lookup as dnsLookup } from 'dns';
+import * as http from 'http';
+import * as https from 'https';
 import * as net from 'net';
+import type { Readable } from 'stream';
+import * as zlib from 'zlib';
 import { linkedAbort } from '../api/http';
 
 const MAX_BYTES = 5 * 1024 * 1024;
@@ -100,35 +105,49 @@ export function checkWebUrl(input: unknown): string {
   return u.toString();
 }
 
+/** A redirect: not followed (false), followed to a public address (true), or followed also into this computer or the local network ('private'). */
+export type RedirectDecision = boolean | 'private';
+
+export interface FetchOptions {
+  /** The first address may be on this computer or the local network (the user approved it as such). */
+  allowPrivate?: boolean;
+  /** The DNS lookup to use (tests). */
+  lookup?: net.LookupFunction;
+}
+
+/** Refused at connection time: the name now points into this computer or the local network. */
+export class PrivateAddressError extends Error {
+  readonly code = 'EPRIVATE';
+}
+
 /**
- * Fetches a page. Redirects are followed one at a time and every new address goes through
- * `allowRedirect` (the tool asks the user before following one to a local-network address).
+ * Fetches a page. Redirects are followed one at a time and every new address goes through `allowRedirect`
+ * (the tool asks the user before following one to a local-network address).
+ *
+ * The address is checked again when the connection is made, not only before (OWASP A10, SSRF): a name that
+ * pointed to a public server when it was checked could point into the local network a moment later (DNS
+ * rebinding). A connection to this computer or the local network is only made for an address the user
+ * approved as such (`allowPrivate`, or a redirect decided as 'private').
  */
 export async function fetchWebPage(
   url: string,
   signal?: AbortSignal,
-  allowRedirect?: (next: string) => Promise<boolean>,
+  allowRedirect?: (next: string) => Promise<RedirectDecision>,
   timeoutMs = TIMEOUT_MS,
+  options: FetchOptions = {},
 ): Promise<WebPage> {
   let current = url;
+  let allowPrivate = options.allowPrivate === true;
   // Every request has its own time limit, which does not run while the user decides about a redirect.
   for (let hop = 0; ; hop++) {
     const link = linkedAbort(signal, timeoutMs);
-    let res: Response;
-    let location: string | null;
+    let location: string | undefined;
     try {
-      res = await fetch(current, {
-        redirect: 'manual',
-        signal: link.signal,
-        headers: {
-          // A generic client name; nothing about the user.
-          'User-Agent': 'Mozilla/5.0 (compatible; AICodeBuddy; VS Code extension)',
-          Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,application/json;q=0.9,*/*;q=0.5',
-        },
-      });
-      location = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
+      const res = await get(current, { signal: link.signal, allowPrivate, lookup: options.lookup });
+      const status = res.statusCode ?? 0;
+      location = status >= 300 && status < 400 ? (res.headers.location ?? undefined) : undefined;
       if (!location) return await readPage(res, current);
-      await res.body?.cancel().catch(() => undefined);
+      res.destroy();
     } catch (e) {
       if (link.timedOut()) throw new Error(`The page did not load within ${Math.round(timeoutMs / 1000)}s.`);
       throw e;
@@ -137,44 +156,98 @@ export async function fetchWebPage(
     }
     if (hop >= MAX_REDIRECTS) throw new Error(`Too many redirects (more than ${MAX_REDIRECTS}).`);
     const next = checkWebUrl(new URL(location, current).toString());
-    if (allowRedirect && !(await allowRedirect(next))) throw new Error(`The page redirects to ${next}, which was not allowed.`);
+    if (allowRedirect) {
+      const decision = await allowRedirect(next);
+      if (!decision) throw new Error(`The page redirects to ${next}, which was not allowed.`);
+      allowPrivate = decision === 'private';
+    }
     current = next;
   }
 }
 
-/** Reads and converts the final response (still under its request's time limit). */
-async function readPage(res: Response, finalUrl: string): Promise<WebPage> {
-  {
-    const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
-    const textual = !contentType || /^text\/|json|xml|javascript|yaml|toml|csv/.test(contentType);
-    if (!textual) {
-      await res.body?.cancel().catch(() => undefined);
-      return { url: finalUrl, status: res.status, contentType, text: `(Not shown: the server sent ${contentType}, which is not text.)`, truncated: false };
-    }
-    const { text: body, truncated } = await readLimited(res, MAX_BYTES);
-    const isHtml = /html|xhtml/.test(contentType) || (!contentType && /^\s*<(!doctype html|html)/i.test(body));
-    if (!isHtml) return { url: finalUrl, status: res.status, contentType, text: body, truncated };
-    const page = htmlToText(body, finalUrl);
-    return { url: finalUrl, status: res.status, contentType, title: page.title, text: page.text, truncated };
+/** One GET request, connecting only where it may (see fetchWebPage). */
+function get(url: string, o: { signal: AbortSignal; allowPrivate: boolean; lookup?: net.LookupFunction }): Promise<http.IncomingMessage> {
+  const u = new URL(url);
+  const host = u.hostname.replace(/^\[|\]$/g, '');
+  // An address written as numbers is not looked up: checked here.
+  if (!o.allowPrivate && net.isIP(host) && isPrivateAddress(host)) {
+    return Promise.reject(new PrivateAddressError(`${host} is on this computer or the local network, so it was not opened.`));
   }
+  const lookup: net.LookupFunction = (hostname, opts, callback) => {
+    (o.lookup ?? (dnsLookup as unknown as net.LookupFunction))(hostname, opts, (err, address, family) => {
+      if (err || o.allowPrivate) return callback(err, address, family);
+      const list = Array.isArray(address) ? address.map((a) => a.address) : [address];
+      const inside = list.find((a) => isPrivateAddress(a));
+      if (inside) return callback(new PrivateAddressError(`${hostname} now points to ${inside}, an address on this computer or the local network, so it was not opened.`), address, family);
+      callback(null, address, family);
+    });
+  };
+  return new Promise((resolve, reject) => {
+    const req = (u.protocol === 'https:' ? https : http).request(
+      u,
+      {
+        method: 'GET',
+        signal: o.signal,
+        lookup,
+        headers: {
+          // A generic client name; nothing about the user.
+          'User-Agent': 'Mozilla/5.0 (compatible; AICodeBuddy; VS Code extension)',
+          Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,application/json;q=0.9,*/*;q=0.5',
+          'Accept-Encoding': 'gzip, deflate, br',
+        },
+      },
+      resolve,
+    );
+    req.on('error', reject);
+    req.end();
+  });
 }
 
-async function readLimited(res: Response, maxBytes: number): Promise<{ text: string; truncated: boolean }> {
-  if (!res.body) return { text: '', truncated: false };
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
+/** Reads and converts the final response (still under its request's time limit). */
+async function readPage(res: http.IncomingMessage, finalUrl: string): Promise<WebPage> {
+  const status = res.statusCode ?? 0;
+  const contentType = String(res.headers['content-type'] ?? '').toLowerCase();
+  const textual = !contentType || /^text\/|json|xml|javascript|yaml|toml|csv/.test(contentType);
+  if (!textual) {
+    res.destroy();
+    return { url: finalUrl, status, contentType, text: `(Not shown: the server sent ${contentType}, which is not text.)`, truncated: false };
+  }
+  const { text: body, truncated } = await readLimited(res, MAX_BYTES);
+  const isHtml = /html|xhtml/.test(contentType) || (!contentType && /^\s*<(!doctype html|html)/i.test(body));
+  if (!isHtml) return { url: finalUrl, status, contentType, text: body, truncated };
+  const page = htmlToText(body, finalUrl);
+  return { url: finalUrl, status, contentType, title: page.title, text: page.text, truncated };
+}
+
+/** The body, unpacked (gzip, deflate, br), up to `maxBytes` of it: a small download that unpacks to gigabytes stops there. */
+async function readLimited(res: http.IncomingMessage, maxBytes: number): Promise<{ text: string; truncated: boolean }> {
+  const encoding = String(res.headers['content-encoding'] ?? '').toLowerCase().trim();
+  const stream: Readable =
+    encoding === 'gzip' || encoding === 'x-gzip'
+      ? res.pipe(zlib.createGunzip())
+      : encoding === 'deflate'
+        ? res.pipe(zlib.createInflate())
+        : encoding === 'br'
+          ? res.pipe(zlib.createBrotliDecompress())
+          : res;
+  const chunks: Buffer[] = [];
   let size = 0;
   let truncated = false;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    size += value.byteLength;
-    if (size >= maxBytes) {
-      truncated = true;
-      await reader.cancel().catch(() => undefined);
-      break;
+  try {
+    for await (const chunk of stream) {
+      chunks.push(chunk as Buffer);
+      size += (chunk as Buffer).length;
+      if (size >= maxBytes) {
+        truncated = true;
+        break;
+      }
     }
+  } catch (e) {
+    if (stream !== res && !res.destroyed) throw new Error(`The page could not be unpacked (${encoding}): ${(e as Error).message}`);
+    throw e;
+  } finally {
+    res.destroy();
+    if (stream !== res) stream.destroy();
   }
   return { text: new TextDecoder('utf-8').decode(Buffer.concat(chunks).subarray(0, maxBytes)), truncated };
 }

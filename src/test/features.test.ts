@@ -192,19 +192,21 @@ test('fetchWebPage asks before following a redirect, and stops when it is not al
     fetchWebPage(`${base}/moved`, undefined, async (next) => {
       seen.push(next);
       return false;
-    }),
+    }, undefined, LOCAL),
     /redirects to .*\/page, which was not allowed/,
   );
   assert.deepEqual(seen, [`${base}/page`]);
-  const page = await fetchWebPage(`${base}/moved`, undefined, async () => true);
+  const page = await fetchWebPage(`${base}/moved`, undefined, async () => 'private', undefined, LOCAL);
   assert.equal(page.title, 'Hello');
   // Time spent deciding about a redirect does not count against the request's time limit.
-  const slow = await fetchWebPage(`${base}/moved`, undefined, () => new Promise((r) => setTimeout(() => r(true), 400)), 250);
+  const slow = await fetchWebPage(`${base}/moved`, undefined, () => new Promise((r) => setTimeout(() => r('private'), 400)), 250, LOCAL);
   assert.equal(slow.title, 'Hello');
 });
 
 let server: http.Server;
 let base = '';
+/** The test server runs on this computer: its pages are opened as approved local addresses. */
+const LOCAL = { allowPrivate: true };
 before(async () => {
   server = http.createServer((req, res) => {
     if (req.url === '/page') {
@@ -219,6 +221,11 @@ before(async () => {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       return res.end('{"a":1}');
     }
+    if (req.url === '/packed') {
+      const zlib = require('node:zlib') as typeof import('node:zlib');
+      res.writeHead(200, { 'Content-Type': 'text/plain', 'Content-Encoding': 'gzip' });
+      return res.end(zlib.gzipSync('packed text '.repeat(1000)));
+    }
     res.writeHead(200, { 'Content-Type': 'image/png' });
     return res.end(Buffer.from([137, 80, 78, 71]));
   });
@@ -228,12 +235,27 @@ before(async () => {
 after(() => server.close());
 
 test('fetchWebPage follows redirects, converts HTML, passes JSON through and refuses binary content', async () => {
-  const page = await fetchWebPage(`${base}/moved`);
+  const page = await fetchWebPage(`${base}/moved`, undefined, undefined, undefined, LOCAL);
   assert.equal(page.url, `${base}/page`);
   assert.equal(page.title, 'Hello');
   assert.match(page.text, /## Hi\n\nText/);
-  assert.equal((await fetchWebPage(`${base}/data.json`)).text, '{"a":1}');
-  assert.match((await fetchWebPage(`${base}/img`)).text, /not text/);
+  assert.equal((await fetchWebPage(`${base}/data.json`, undefined, undefined, undefined, LOCAL)).text, '{"a":1}');
+  assert.match((await fetchWebPage(`${base}/img`, undefined, undefined, undefined, LOCAL)).text, /not text/);
+  // Packed pages are unpacked.
+  assert.equal((await fetchWebPage(`${base}/packed`, undefined, undefined, undefined, LOCAL)).text, 'packed text '.repeat(1000));
+});
+
+test('fetchWebPage checks the address when it connects: a public name that now points into the local network is refused (DNS rebinding)', async () => {
+  const port = new URL(base).port;
+  // A name that looked public when it was checked, and now resolves to this computer.
+  const rebinding = ((_host: string, opts: any, cb: any) => (opts?.all ? cb(null, [{ address: '127.0.0.1', family: 4 }]) : cb(null, '127.0.0.1', 4))) as any;
+  await assert.rejects(fetchWebPage(`http://rebind.example:${port}/page`, undefined, undefined, undefined, { lookup: rebinding }), /now points to 127\.0\.0\.1.*not opened/);
+  // Approved as an address on this computer: opened.
+  assert.equal((await fetchWebPage(`http://rebind.example:${port}/page`, undefined, undefined, undefined, { lookup: rebinding, allowPrivate: true })).title, 'Hello');
+  // Written as numbers (not looked up): refused the same way unless approved.
+  await assert.rejects(fetchWebPage(`${base}/page`), /127\.0\.0\.1 is on this computer or the local network/);
+  // A redirect into the local network needs a 'private' decision, not just true.
+  await assert.rejects(fetchWebPage(`${base}/moved`, undefined, async () => true, undefined, LOCAL), /127\.0\.0\.1 is on this computer/);
 });
 
 test('history store: save, list newest first, load, prune, delete, and pending opens', async () => {

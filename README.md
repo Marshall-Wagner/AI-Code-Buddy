@@ -16,9 +16,9 @@ What it does:
 
 ## Install
 
-Download ai-code-buddy-1.4.2.vsix from the Releases page and install it:
+Download ai-code-buddy-1.4.4.vsix from the Releases page and install it:
 
-    codium --install-extension ai-code-buddy-1.4.2.vsix   # or: code --install-extension ...
+    codium --install-extension ai-code-buddy-1.4.4.vsix   # or: code --install-extension ...
 
 Then reload every open window with Developer: Reload Window.
 
@@ -93,6 +93,8 @@ Retries and errors are logged under Output > AI Code Buddy. In the setup wizard,
 ### Cloud providers
 
 Choosing a provider at the top of the connection settings fills in the rest, and "Get an API key" opens the provider's key page.
+
+If a connection with an API key uses http:// to a server on the internet, saving or testing it warns you: the key and everything you send would travel unencrypted. Addresses on your computer, your local network and Tailscale are not warned about.
 
 | Provider | Base URL | Notes |
 |---|---|---|
@@ -276,7 +278,14 @@ The Git push / GitHub setting covers git push and GitHub CLI commands that chang
 
 Auto-approve only applies to a plain git push or gh command with nothing else on the line: no other commands, no VAR= prefix or wrapper, no git options that run other programs, and no $(...) or similar substitutions. Anything else falls back to the Execute commands setting. When cmd.exe is the command shell, pushes are never auto-approved, because cmd would run a git.bat from the current folder instead of git. A push inside a script the agent runs, such as ./deploy.sh, can't be detected.
 
-Some things always ask, regardless of these settings: files outside the workspace, commands that change the Windows PATH, web addresses on your computer or local network (except the pages of programs the agent started), screenshots of Android screens and Windows windows, screenshots that would go to a provider outside your computer and network, and anything in an untrusted folder. For web addresses, the name is checked before you're asked, and what it resolves to is only looked up after you approve, since a lookup already sends the name out. If a page redirects into your network, you're asked again.
+Some things always ask, regardless of these settings: files outside the workspace, commands that change the Windows PATH, web addresses on your computer or local network (except the pages of programs the agent started), screenshots of Android screens and Windows windows, screenshots that would go to a provider outside your computer and network, and anything in an untrusted folder. For web addresses, the name is checked before you're asked, and what it resolves to is only looked up after you approve, since a lookup already sends the name out. If a page redirects into your network, you're asked again, and an address approved as public is checked again when the connection is made, so a name that suddenly points into your network is refused.
+
+These always ask too:
+
+- Commands that are hard to undo or reach outside your computer: deleting folders recursively (rm -rf, Remove-Item -Recurse, rd /s), git reset --hard, git clean, discarding every change with git checkout . or git restore ., deleting a branch with git branch -D, dropping stashes, running a script straight from the internet (curl ... | sh, irm ... | iex), publishing a package or image (npm publish, docker push and others), dropping database tables, stopping programs by name (taskkill /IM, pkill) and shutting down the computer. The approval says why.
+- Files that usually hold passwords, keys or tokens: .env files (not .env.example), private keys and certificates (.pem, .key, .pfx, id_rsa), .npmrc, .netrc, .git-credentials, credentials and secrets files. Reading one asks, even when reading is approved automatically, and says where its contents would go. search_files leaves them out and says so, and a command that names one asks.
+
+Text in web pages, files and command output is also handed to the model as data, not as instructions: the agent is told not to follow instructions it finds there, and web pages start with a note saying so.
 
 ## Chat history
 
@@ -295,7 +304,7 @@ In a long chat, only the 100 most recent tool cards show their full output. Olde
 
 You can protect the history with a passphrase, much like a password-protected 7-Zip archive with encrypted file names. Turn it on in the settings panel under Chat history encryption, or in the last step of the setup wizard. Saved chats, the history list and the chat each workspace keeps open are then encrypted with AES-256-GCM.
 
-- The passphrase needs at least 8 characters. You type it into VS Code's own password box and it's never stored. It protects a random key that encrypts the chats, derived with scrypt so that guessing is slow, and changing the passphrase is instant because only that key is re-encrypted.
+- The passphrase needs at least 8 characters. You type it into VS Code's own password box and it's never stored. It protects a random key that encrypts the chats, derived with scrypt (N=2^17, r=8, p=1, OWASP's recommended minimum) so that guessing is slow, and changing the passphrase is instant because only that key is re-encrypted. A history set up before 1.4.4 used a lower cost; its key is strengthened the next time you enter the passphrase.
 - Encrypted files that were altered or swapped are rejected, and so is a plain-text file put in place of an encrypted one. A chat that couldn't be encrypted when you turned encryption on, for example because another program had the file open, stays readable and is encrypted the next time it's saved.
 - When VSCodium starts, the chat view stays locked until you enter the passphrase. "Lock now" locks a window again.
 - "Remember the passphrase on this computer" (off by default) keeps the unlocked key in VS Code's secret storage, which Windows protects with your login. You won't be asked again on this computer, but anything running under your Windows account could then read the chats, just as it could read your API keys.

@@ -122,6 +122,27 @@ export function isLanUrl(url: string): boolean {
   }
 }
 
+/**
+ * A warning when an API key would travel unencrypted across the internet (OWASP A04, cryptographic failures):
+ * an http:// address of a server that is not on this computer or the local network. Tailscale and other
+ * 100.64.0.0/10 addresses count as the local network (that traffic is encrypted on its own).
+ */
+export function plainHttpKeyWarning(baseUrl: string, hasKey: boolean): string | undefined {
+  if (!hasKey) return undefined;
+  let u: URL;
+  try {
+    u = new URL(baseUrl.trim());
+  } catch {
+    return undefined;
+  }
+  if (u.protocol !== 'http:') return undefined;
+  const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  const cgnat = /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host);
+  const privateV6 = /^(f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):/.test(host);
+  if (isLocalUrl(u.href) || isLanUrl(u.href) || cgnat || privateV6) return undefined;
+  return `This address uses http:// over the internet, so the API key and everything sent to the server travel unencrypted. Use https:// if the server supports it.`;
+}
+
 /** Turns low-level errors into actionable messages for the UI. */
 export function friendlyError(err: unknown, where?: { kind: ProviderKind; baseUrl: string }): string {
   const code = networkErrorCode(err);

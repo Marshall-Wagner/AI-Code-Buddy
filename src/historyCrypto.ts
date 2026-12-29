@@ -50,8 +50,18 @@ export class HistoryLockedError extends Error {
 }
 
 export const MIN_PASSPHRASE_LENGTH = 8;
-/** scrypt cost: 2^16 × 8 × 128 bytes = 64 MB and well under a second; strong against guessing. */
-const KDF = { N: 2 ** 16, r: 8, p: 1 };
+/**
+ * scrypt cost: 2^17 × 8 × 128 bytes = 128 MB, about half a second; OWASP's minimum for scrypt (Password
+ * Storage Cheat Sheet). Before 1.4.4 it was 2^16; such a key is wrapped again with this cost the next time
+ * the passphrase is entered (needsStrongerKdf), and files made with it still open.
+ */
+const KDF = { N: 2 ** 17, r: 8, p: 1 };
+
+/** The passphrase key of this configuration is cheaper to guess than new ones are. */
+export function needsStrongerKdf(config: EncryptionConfig): boolean {
+  const k = config.kdf;
+  return k.N * k.r * k.p < KDF.N * KDF.r * KDF.p;
+}
 /** Part of every encrypted history: never rename it (from before 1.0), or existing histories can't be unlocked. */
 const WRAP_AAD = 'local-agent-history-key';
 
